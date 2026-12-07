@@ -2,7 +2,7 @@ namespace MelvorLauncher;
 
 using ActiveActionQueue;
 
-internal sealed class QueueForm : Form
+internal sealed class QueueForm : UserControl
 {
     private readonly GameLocation _location;
     private readonly ListBox _items = new();
@@ -25,11 +25,6 @@ internal sealed class QueueForm : Form
     internal QueueForm(GameLocation location)
     {
         _location = location;
-        Text = "主动作队列";
-        StartPosition = FormStartPosition.CenterScreen;
-        FormBorderStyle = FormBorderStyle.FixedSingle;
-        MaximizeBox = false;
-        ClientSize = new Size(560, 520);
         Font = new Font("Microsoft YaHei UI", 10F);
 
         _items.IntegralHeight = false;

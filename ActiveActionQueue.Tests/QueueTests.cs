@@ -73,7 +73,7 @@ public sealed class StartMemberTests
         Assert.Equal(before, after);
         Assert.True(decision.MayCall);
         Assert.Equal("System.Boolean TryStart()", decision.Signature);
-        var record = Path.Combine(RepoRoot(), "loader", "ActiveActionQueue", "try-start-members.txt");
+        var record = Path.Combine(RepoRoot(), "ActiveActionQueue", "try-start-members.txt");
         var text = File.ReadAllText(record);
         Assert.Contains("候选 GamesByMalcs.Melvor2.Components.Actions.ActionComponent::System.Boolean TryStart()", text, StringComparison.Ordinal);
         Assert.Contains("哈希一致 True", text, StringComparison.Ordinal);
@@ -108,7 +108,7 @@ public sealed class StartMemberTests
         var dir = new DirectoryInfo(AppContext.BaseDirectory);
         while (dir != null)
         {
-            if (File.Exists(Path.Combine(dir.FullName, "MelvorLauncher.csproj")))
+            if (Directory.Exists(Path.Combine(dir.FullName, ".git")))
                 return dir.FullName;
             dir = dir.Parent;
         }
@@ -491,7 +491,7 @@ public sealed class BoundaryTests
     [Fact]
     public void SchedulerSource_DoesNotCallFarmingRanchingOrSell()
     {
-        var root = Path.Combine(StartMemberTests.RepoRoot(), "loader", "ActiveActionQueue");
+        var root = Path.Combine(StartMemberTests.RepoRoot(), "ActiveActionQueue");
         var text = string.Join("\n", Directory.EnumerateFiles(root, "*.cs").Select(File.ReadAllText));
         Assert.DoesNotContain("SellItem", text, StringComparison.Ordinal);
         Assert.DoesNotContain("Farming", text, StringComparison.Ordinal);
@@ -502,10 +502,10 @@ public sealed class BoundaryTests
     [Fact]
     public void OpenGameAndWatchGame_BodiesStay()
     {
-        var source = File.ReadAllText(Path.Combine(StartMemberTests.RepoRoot(), "MainForm.cs"));
-        Assert.Contains("private void OpenGame()", source, StringComparison.Ordinal);
+        var source = File.ReadAllText(Path.Combine(StartMemberTests.RepoRoot(), "MelvorQueueLauncher", "MainForm.cs"));
+        Assert.Contains("private void OpenGame(string game, string? appId)", source, StringComparison.Ordinal);
         Assert.Contains("private void WatchGame(object? sender, EventArgs e)", source, StringComparison.Ordinal);
-        var open = Slice(source, "private void OpenGame()", "private void WatchGame");
+        var open = Slice(source, "private void OpenGame(string game, string? appId)", "private void WatchGame");
         Assert.Contains("Process.Start", open, StringComparison.Ordinal);
         Assert.DoesNotContain("plans.json", open, StringComparison.Ordinal);
         var watch = Slice(source, "private void WatchGame(object? sender, EventArgs e)", "private Process? FindRunningGame()");

@@ -20,48 +20,28 @@ internal sealed class MainForm : Form
         StartPosition = FormStartPosition.CenterScreen;
         FormBorderStyle = FormBorderStyle.FixedSingle;
         MaximizeBox = false;
-        ClientSize = new Size(460, 200);
+        ClientSize = new Size(560, 560);
         Font = new Font("Microsoft YaHei UI", 11F);
 
         _status = new Label
         {
             AutoSize = false,
-            Dock = DockStyle.Fill,
+            Dock = DockStyle.Top,
+            Height = 36,
             TextAlign = ContentAlignment.MiddleCenter,
             Text = "启动器已运行",
         };
-        var queue = new Button
-        {
-            Text = "主动作队列",
-            Dock = DockStyle.Bottom,
-            Height = 36,
-        };
-        queue.Click += (_, _) => ShowQueue();
-        Controls.Add(_status);
+        var located = ActiveActionQueue.GameInstalls.Locate(AppContext.BaseDirectory, SteamLibraries.FindMelvorExecutables());
+        var queue = new QueueForm(located) { Dock = DockStyle.Fill };
         Controls.Add(queue);
+        Controls.Add(_status);
         _watch.Tick += WatchGame;
     }
-
-    private QueueForm? _queue;
 
     protected override void OnShown(EventArgs e)
     {
         base.OnShown(e);
-        ShowQueue();
         BeginInvoke(PrepareAndOpenGame);
-    }
-
-    private void ShowQueue()
-    {
-        if (_queue is { IsDisposed: false })
-        {
-            _queue.Activate();
-            return;
-        }
-
-        var located = ActiveActionQueue.GameInstalls.Locate(AppContext.BaseDirectory, SteamLibraries.FindMelvorExecutables());
-        _queue = new QueueForm(located);
-        _queue.Show(this);
     }
 
     private void PrepareAndOpenGame()
@@ -82,7 +62,7 @@ internal sealed class MainForm : Form
         var gameDir = Path.GetDirectoryName(executables[0])!;
         if (!InstallMod(gameDir))
             _status.Text = "安装队列 mod 失败，仍尝试启动游戏…";
-        OpenGame(executables[0]);
+        OpenGame(executables[0], SteamLibraries.AppIdForExecutable(executables[0]));
     }
 
     private static bool InstallMod(string gameDir)
@@ -108,17 +88,22 @@ internal sealed class MainForm : Form
         }
     }
 
-    private void OpenGame(string game)
+    private void OpenGame(string game, string? appId)
     {
         _status.Text = "启动器已运行，正在打开游戏…";
         _processName = Path.GetFileNameWithoutExtension(game);
+        if (string.IsNullOrEmpty(appId))
+        {
+            _status.Text = "读不出 Steam appid，无法经 Steam 启动";
+            return;
+        }
+
         try
         {
-            _game = Process.Start(new ProcessStartInfo
+            Process.Start(new ProcessStartInfo
             {
-                FileName = game,
-                WorkingDirectory = Path.GetDirectoryName(game)!,
-                UseShellExecute = false,
+                FileName = "steam://rungameid/" + appId,
+                UseShellExecute = true,
             });
             _status.Text = "游戏已打开";
             _watch.Start();
