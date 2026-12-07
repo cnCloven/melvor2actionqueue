@@ -10,6 +10,8 @@ internal sealed class QueueForm : UserControl
     private const int EndRowsMaterial = 5;
     private const int MinListArea = 282;
     private const int ReasonStrip = 48;
+    private const int ButtonsHeight = 44;
+    private const int DeleteColumn = 4;
 
     private static readonly HashSet<string> InfiniteSkills = new(StringComparer.Ordinal)
     {
@@ -21,7 +23,7 @@ internal sealed class QueueForm : UserControl
     };
 
     private readonly GameLocation _location;
-    private readonly ListBox _items = new();
+    private readonly DataGridView _grid = new();
     private readonly Label[] _levelLabels = new Label[MaxLevels];
     private readonly ComboBox[] _levels = new ComboBox[MaxLevels];
     private readonly RadioButton _levelRadio = new() { Text = "等级" };
@@ -34,6 +36,8 @@ internal sealed class QueueForm : UserControl
     private readonly TextBox _reachInput = new();
     private readonly RadioButton _exhaustRadio = new() { Text = "耗尽" };
     private readonly Button _add = new() { Text = "添加" };
+    private readonly Button _up = new() { Text = "上移" };
+    private readonly Button _down = new() { Text = "下移" };
     private readonly Label _reason = new() { AutoSize = false, Height = ReasonStrip };
     private readonly TableLayoutPanel _editor;
     private readonly TableLayoutPanel _endBox;
@@ -45,6 +49,7 @@ internal sealed class QueueForm : UserControl
     private string? _planStamp;
     private bool _suppressEvents;
     private bool? _skillIsInfinite;
+    private List<int> _deleteSelection = new();
 
     internal event Action<int>? HeightChanged;
 
@@ -53,8 +58,19 @@ internal sealed class QueueForm : UserControl
         _location = location;
         Font = new Font("Microsoft YaHei UI", 10F);
 
-        _items.IntegralHeight = false;
-        _items.Dock = DockStyle.Fill;
+        _grid.Dock = DockStyle.Fill;
+        _grid.ReadOnly = true;
+        _grid.AllowUserToAddRows = false;
+        _grid.AllowUserToDeleteRows = false;
+        _grid.RowHeadersVisible = false;
+        _grid.SelectionMode = DataGridViewSelectionMode.FullRowSelect;
+        _grid.MultiSelect = true;
+        _grid.ColumnHeadersHeightSizeMode = DataGridViewColumnHeadersHeightSizeMode.DisableResizing;
+        _grid.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = "序号", Width = 44 });
+        _grid.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = "技能+子层级", AutoSizeMode = DataGridViewAutoSizeColumnMode.Fill });
+        _grid.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = "停止条件", Width = 170 });
+        _grid.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = "状态", Width = 56 });
+        _grid.Columns.Add(new DataGridViewButtonColumn { HeaderText = "", Width = 36 });
         _reason.Dock = DockStyle.Top;
         _reason.TextAlign = ContentAlignment.MiddleLeft;
 
@@ -86,8 +102,12 @@ internal sealed class QueueForm : UserControl
         _add.Margin = new Padding(0);
         _endBox.Controls.Add(_add, 0, 3);
 
-        Controls.Add(_items);
+        var buttons = new FlowLayoutPanel { Dock = DockStyle.Bottom, Height = ButtonsHeight, FlowDirection = FlowDirection.LeftToRight };
+        buttons.Controls.AddRange(new Control[] { _up, _down });
+
+        Controls.Add(_grid);
         Controls.Add(_editor);
+        Controls.Add(buttons);
         Controls.Add(_endBox);
         Controls.Add(_reason);
 
@@ -104,14 +124,18 @@ internal sealed class QueueForm : UserControl
             input.TextChanged += (_, _) => ApplyEnabled();
 
         _add.Click += (_, _) => AddSelected();
-        _items.SelectedIndexChanged += (_, _) => ApplyEnabled();
+        _up.Click += (_, _) => MoveSelected(-1);
+        _down.Click += (_, _) => MoveSelected(1);
+        _grid.SelectionChanged += (_, _) => ApplyEnabled();
+        _grid.CellContentClick += OnGridCellClick;
+        _grid.MouseDown += OnGridMouseDown;
         _refresh.Tick += (_, _) => Reload(false);
         _refresh.Start();
         UpdateEndBox();
         Reload(true);
     }
 
-    internal int RequestedHeight => ReasonStrip + EditorHeight + EndBoxHeight + MinListArea;
+    internal int RequestedHeight => ReasonStrip + EditorHeight + EndBoxHeight + ButtonsHeight + MinListArea;
 
     private int EditorHeight
     {
@@ -432,8 +456,8 @@ internal sealed class QueueForm : UserControl
 
     private void ShowPlan(QueuePlan? plan)
     {
-        var selected = _items.SelectedIndex;
-        _items.Items.Clear();
+        var selectedIndices = SelectedIndices();
+        _grid.Rows.Clear();
         if (plan == null)
         {
             _reason.Text = "计划文件读不了";
@@ -442,21 +466,80 @@ internal sealed class QueueForm : UserControl
 
         for (var i = 0; i < plan.Items.Count; i++)
         {
-            var mark = i < plan.Index ? "已结束" : i == plan.Index ? "当前" : "未开始";
-            if (plan.Paused && i == plan.Index)
-                mark = "暂停";
+            var mark = StatusMark(plan, i);
             var item = plan.Items[i];
-            _items.Items.Add(mark + "  " + item.ActionId + "  " + item.Stop.Summary());
+            var path = CatalogPath.Find(_catalog, item.ActionId) ?? item.ActionId;
+            var rowIndex = _grid.Rows.Add((i + 1).ToString(), path, item.Stop.Summary(), mark);
+            var row = _grid.Rows[rowIndex];
+            row.Cells[DeleteColumn].Value = "✕";
+            row.DefaultCellStyle.BackColor = mark switch
+            {
+                "当前" => Color.FromArgb(229, 243, 255),
+                "暂停" => Color.FromArgb(255, 236, 179),
+                "已结束" => Color.FromArgb(240, 240, 240),
+                _ => Color.Empty,
+            };
         }
 
-        if (selected >= 0 && selected < _items.Items.Count)
-            _items.SelectedIndex = selected;
+        if (IsHandleCreated)
+            BeginInvoke(() => RestoreGridSelection(selectedIndices));
+        else
+            RestoreGridSelection(selectedIndices);
+    }
+
+    private static string StatusMark(QueuePlan plan, int i)
+    {
+        if (plan.Paused && i == plan.Index)
+            return "暂停";
+        if (i < plan.Index)
+            return "已结束";
+        return i == plan.Index ? "当前" : "未开始";
+    }
+
+    private List<int> SelectedIndices()
+    {
+        var indices = new List<int>();
+        foreach (DataGridViewRow row in _grid.SelectedRows)
+            indices.Add(row.Index);
+        indices.Sort();
+        return indices;
+    }
+
+    private void RestoreGridSelection(IReadOnlyList<int> indices)
+    {
+        for (var i = 0; i < indices.Count; i++)
+        {
+            var index = indices[i];
+            if (index < 0 || index >= _grid.Rows.Count)
+                continue;
+            if (i == 0)
+                _grid.CurrentCell = _grid.Rows[index].Cells[0];
+            else
+                _grid.Rows[index].Selected = true;
+        }
+    }
+
+    private static bool IsContiguous(IReadOnlyList<int> indices)
+        => indices.Count > 0 && indices[^1] - indices[0] + 1 == indices.Count;
+
+    private bool CanMove(int delta)
+    {
+        var plan = ReadPlan();
+        if (plan == null || !_location.IsUnique || _location.ModDirectory == null)
+            return false;
+        var indices = SelectedIndices();
+        if (indices.Count == 0 || !IsContiguous(indices))
+            return false;
+        var firstFuture = plan.Index + 1;
+        return indices[0] >= firstFuture && indices[0] + delta >= firstFuture && indices[^1] + delta < plan.Items.Count;
     }
 
     private void ApplyEnabled()
     {
         var state = QueueUiState.Create(_location, _catalog != null, SelectedLeaf() != null && EndConditionFilled(), false);
         _add.Enabled = state.AddEnabled;
+        _up.Enabled = CanMove(-1);
+        _down.Enabled = CanMove(1);
         if (!string.IsNullOrEmpty(state.Reason))
             _reason.Text = state.Reason;
         else if (_reason.Text is "找不到 Melvor2.exe" or "找到多份 Melvor2.exe" or "游戏还没报出动作")
@@ -505,6 +588,52 @@ internal sealed class QueueForm : UserControl
         if (!edited.Ok || edited.Plan == null)
         {
             _reason.Text = edited.Error ?? "不能添加";
+            return;
+        }
+
+        PlanStore.Write(Path.Combine(_location.ModDirectory, "plans.json"), edited.Plan);
+        Reload(true);
+    }
+
+    private void OnGridMouseDown(object? sender, MouseEventArgs e)
+    {
+        var hit = _grid.HitTest(e.X, e.Y);
+        if (hit.Type == DataGridViewHitTestType.Cell && hit.ColumnIndex == DeleteColumn)
+            _deleteSelection = SelectedIndices();
+    }
+
+    private void OnGridCellClick(object? sender, DataGridViewCellEventArgs e)
+    {
+        if (e.RowIndex < 0 || e.ColumnIndex != DeleteColumn)
+            return;
+        if (!string.Equals(_grid.Rows[e.RowIndex].Cells[e.ColumnIndex].Value as string, "✕", StringComparison.Ordinal))
+            return;
+        var plan = ReadPlan();
+        if (plan == null || !_location.IsUnique || _location.ModDirectory == null)
+            return;
+        var targets = _deleteSelection.Contains(e.RowIndex) && _deleteSelection.Count > 1
+            ? _deleteSelection
+            : new List<int> { e.RowIndex };
+        var edited = PlanEditor.TryRemove(plan, targets);
+        if (!edited.Ok || edited.Plan == null)
+        {
+            _reason.Text = edited.Error ?? "不能删除";
+            return;
+        }
+
+        PlanStore.Write(Path.Combine(_location.ModDirectory, "plans.json"), edited.Plan);
+        Reload(true);
+    }
+
+    private void MoveSelected(int delta)
+    {
+        var plan = ReadPlan();
+        if (plan == null || !_location.IsUnique || _location.ModDirectory == null)
+            return;
+        var edited = PlanEditor.TryMoveRange(plan, SelectedIndices(), delta);
+        if (!edited.Ok || edited.Plan == null)
+        {
+            _reason.Text = edited.Error ?? "不能调整";
             return;
         }
 

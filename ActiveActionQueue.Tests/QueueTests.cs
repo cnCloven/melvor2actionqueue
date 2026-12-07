@@ -500,6 +500,160 @@ public sealed class PlanTests
     }
 }
 
+public sealed class CatalogPathTests
+{
+    static IReadOnlyList<CatalogNode> Tree() => new[]
+    {
+        new CatalogNode
+        {
+            Id = "fishing", Name = "钓鱼",
+            Children =
+            {
+                new CatalogNode
+                {
+                    Id = "shallows", Name = "浅滩",
+                    Children =
+                    {
+                        CatalogNode.Leaf("shallow-pools", "浅水潭"),
+                        CatalogNode.Leaf("calm-shallows", "平静浅滩"),
+                    },
+                },
+            },
+        },
+        new CatalogNode { Id = "woodcutting", Name = "伐木", Children = { CatalogNode.Leaf("normal-tree", "普通树") } },
+    };
+
+    [Fact]
+    public void MultiLevelPath_ReturnsSkillSubAndLeaf()
+    {
+        Assert.Equal("钓鱼 > 浅滩 > 浅水潭", CatalogPath.Find(Tree(), "shallow-pools"));
+    }
+
+    [Fact]
+    public void TwoLevelPath_ReturnsSkillAndLeaf()
+    {
+        Assert.Equal("伐木 > 普通树", CatalogPath.Find(Tree(), "normal-tree"));
+    }
+
+    [Fact]
+    public void NotFound_ReturnsNull()
+    {
+        Assert.Null(CatalogPath.Find(Tree(), "missing"));
+        Assert.Null(CatalogPath.Find(Tree(), "shallows"));
+    }
+
+    [Fact]
+    public void EmptyOrNullCatalog_ReturnsNull()
+    {
+        Assert.Null(CatalogPath.Find(Array.Empty<CatalogNode>(), "shallow-pools"));
+        Assert.Null(CatalogPath.Find(null, "shallow-pools"));
+    }
+}
+
+public sealed class PlanEditTests
+{
+    static QueuePlan Plan(int index, params string[] ids) => new()
+    {
+        Index = index,
+        Items = ids.Select(id => new PlanItem { ActionId = id, Stop = new StopSpec() }).ToList(),
+    };
+
+    [Fact]
+    public void Remove_SingleFutureItem()
+    {
+        var edited = PlanEditor.TryRemove(Plan(1, "a", "b", "c", "d"), new[] { 3 });
+        Assert.True(edited.Ok);
+        Assert.Equal(new[] { "a", "b", "c" }, edited.Plan!.Items.Select(item => item.ActionId).ToArray());
+        Assert.Equal(1, edited.Plan.Index);
+    }
+
+    [Fact]
+    public void Remove_BatchAndDuplicates()
+    {
+        var edited = PlanEditor.TryRemove(Plan(1, "a", "b", "c", "d", "e"), new[] { 4, 2, 2 });
+        Assert.True(edited.Ok);
+        Assert.Equal(new[] { "a", "b", "d" }, edited.Plan!.Items.Select(item => item.ActionId).ToArray());
+        Assert.Equal(1, edited.Plan.Index);
+    }
+
+    [Fact]
+    public void Remove_CurrentItem_NextBecomesCurrent()
+    {
+        var edited = PlanEditor.TryRemove(Plan(1, "a", "b", "c", "d"), new[] { 1 });
+        Assert.True(edited.Ok);
+        Assert.Equal(new[] { "a", "c", "d" }, edited.Plan!.Items.Select(item => item.ActionId).ToArray());
+        Assert.Equal(1, edited.Plan.Index);
+    }
+
+    [Fact]
+    public void Remove_CurrentAndPast_AdjustsIndex()
+    {
+        var edited = PlanEditor.TryRemove(Plan(2, "a", "b", "c", "d", "e"), new[] { 0, 2 });
+        Assert.True(edited.Ok);
+        Assert.Equal(new[] { "b", "d", "e" }, edited.Plan!.Items.Select(item => item.ActionId).ToArray());
+        Assert.Equal(1, edited.Plan.Index);
+    }
+
+    [Fact]
+    public void Remove_LastCurrentItem_QueueDone()
+    {
+        var edited = PlanEditor.TryRemove(Plan(3, "a", "b", "c", "d"), new[] { 3 });
+        Assert.True(edited.Ok);
+        Assert.Equal(new[] { "a", "b", "c" }, edited.Plan!.Items.Select(item => item.ActionId).ToArray());
+        Assert.Equal(3, edited.Plan.Index);
+    }
+
+    [Fact]
+    public void Remove_OnlyItem_QueueEmpty()
+    {
+        var edited = PlanEditor.TryRemove(Plan(0, "a"), new[] { 0 });
+        Assert.True(edited.Ok);
+        Assert.Empty(edited.Plan!.Items);
+        Assert.Equal(0, edited.Plan.Index);
+    }
+
+    [Fact]
+    public void Remove_RejectsOutOfRangeAndEmpty()
+    {
+        var disk = Plan(1, "a", "b", "c", "d");
+        Assert.False(PlanEditor.TryRemove(disk, new[] { 4 }).Ok);
+        Assert.False(PlanEditor.TryRemove(disk, new[] { -1 }).Ok);
+        Assert.False(PlanEditor.TryRemove(disk, Array.Empty<int>()).Ok);
+        Assert.Equal(new[] { "a", "b", "c", "d" }, disk.Items.Select(item => item.ActionId).ToArray());
+    }
+
+    [Fact]
+    public void MoveRange_ContiguousUpAndDown_KeepsRelativeOrder()
+    {
+        var up = PlanEditor.TryMoveRange(Plan(0, "a", "b", "c", "d"), new[] { 2, 3 }, -1);
+        Assert.True(up.Ok);
+        Assert.Equal(new[] { "a", "c", "d", "b" }, up.Plan!.Items.Select(item => item.ActionId).ToArray());
+
+        var down = PlanEditor.TryMoveRange(Plan(0, "a", "b", "c", "d"), new[] { 1, 2 }, 1);
+        Assert.True(down.Ok);
+        Assert.Equal(new[] { "a", "d", "b", "c" }, down.Plan!.Items.Select(item => item.ActionId).ToArray());
+    }
+
+    [Fact]
+    public void MoveRange_SingleIndex_MovesOne()
+    {
+        var up = PlanEditor.TryMoveRange(Plan(0, "a", "b", "c"), new[] { 2 }, -1);
+        Assert.True(up.Ok);
+        Assert.Equal(new[] { "a", "c", "b" }, up.Plan!.Items.Select(item => item.ActionId).ToArray());
+    }
+
+    [Fact]
+    public void MoveRange_RejectsDisjointCurrentAndOutOfBounds()
+    {
+        var disk = Plan(1, "a", "b", "c", "d");
+        Assert.False(PlanEditor.TryMoveRange(disk, new[] { 2, 3 }, -1).Ok);
+        Assert.False(PlanEditor.TryMoveRange(disk, new[] { 1, 3 }, 1).Ok);
+        Assert.False(PlanEditor.TryMoveRange(disk, new[] { 3 }, 1).Ok);
+        Assert.False(PlanEditor.TryMoveRange(disk, Array.Empty<int>(), -1).Ok);
+        Assert.Equal(new[] { "a", "b", "c", "d" }, disk.Items.Select(item => item.ActionId).ToArray());
+    }
+}
+
 public sealed class BoundaryTests
 {
     [Fact]

@@ -50,6 +50,37 @@ public sealed class CatalogNode
     public static CatalogNode Leaf(string id, string name) => new() { Id = id, Name = name };
 }
 
+public static class CatalogPath
+{
+    public static string? Find(IReadOnlyList<CatalogNode>? catalog, string actionId)
+    {
+        if (catalog == null)
+            return null;
+        foreach (var skill in catalog)
+        {
+            var path = FindIn(skill, actionId);
+            if (path != null)
+                return path;
+        }
+
+        return null;
+    }
+
+    static string? FindIn(CatalogNode node, string actionId)
+    {
+        if (node.IsLeaf)
+            return node.Id == actionId ? node.Name : null;
+        foreach (var child in node.Children)
+        {
+            var path = FindIn(child, actionId);
+            if (path != null)
+                return node.Name + " > " + path;
+        }
+
+        return null;
+    }
+}
+
 public static class JsonPlan
 {
     public static readonly JsonSerializerOptions Options = new()
@@ -171,6 +202,46 @@ public static class PlanEditor
             return EditResult.Fail("只能调整当前件之后的件");
         var next = disk.Copy();
         (next.Items[index], next.Items[target]) = (next.Items[target], next.Items[index]);
+        return EditResult.Done(next);
+    }
+
+    public static EditResult TryRemove(QueuePlan disk, IReadOnlyList<int> indices)
+    {
+        var distinct = indices.Distinct().ToList();
+        if (distinct.Count == 0 || distinct.Any(i => i < 0 || i >= disk.Items.Count))
+            return EditResult.Fail("只能删除队列里的件");
+        var next = disk.Copy();
+        foreach (var index in distinct.OrderByDescending(i => i))
+            next.Items.RemoveAt(index);
+        next.Index -= distinct.Count(i => i < disk.Index);
+        return EditResult.Done(next);
+    }
+
+    public static EditResult TryMoveRange(QueuePlan disk, IReadOnlyList<int> indices, int delta)
+    {
+        var sorted = indices.OrderBy(i => i).ToList();
+        var contiguous = sorted.Count > 0 && sorted[^1] - sorted[0] + 1 == sorted.Count;
+        var start = contiguous ? sorted[0] : -1;
+        var end = contiguous ? sorted[^1] : -2;
+        var firstFuture = disk.Index + 1;
+        if (!contiguous || start < firstFuture || start + delta < firstFuture || end + delta >= disk.Items.Count)
+            return EditResult.Fail("只能调整当前件之后的件");
+        var next = disk.Copy();
+        if (delta < 0)
+        {
+            var moved = next.Items[start - 1];
+            for (var i = start; i <= end; i++)
+                next.Items[i - 1] = next.Items[i];
+            next.Items[end] = moved;
+        }
+        else
+        {
+            var moved = next.Items[end + 1];
+            for (var i = end; i >= start; i--)
+                next.Items[i + 1] = next.Items[i];
+            next.Items[start] = moved;
+        }
+
         return EditResult.Done(next);
     }
 
