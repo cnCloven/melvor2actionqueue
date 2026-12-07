@@ -128,6 +128,7 @@ public enum StopKind
     Level,
     CraftCount,
     BankFull,
+    Exhaust,
 }
 
 public sealed class StopSpec
@@ -145,6 +146,7 @@ public sealed class StopSpec
         StopKind.Level => "等级 " + SkillId + " " + Level,
         StopKind.CraftCount => "制作次数 " + Count,
         StopKind.BankFull => "银行满",
+        StopKind.Exhaust => "耗尽",
         _ => Kind.ToString(),
     };
 }
@@ -161,6 +163,7 @@ public sealed class GameStopHand
         StopKind.Level => "SetStopCondition",
         StopKind.CraftCount => "SetStopGoal",
         StopKind.BankFull => "StopActionOnBankFull",
+        StopKind.Exhaust => "SetStopCondition",
         _ => null,
     };
 
@@ -174,6 +177,7 @@ public sealed class GameStopHand
             StopKind.Level => SetStopCondition(stop),
             StopKind.CraftCount => SetStopGoal(stop),
             StopKind.BankFull => SetBankFull(stop),
+            StopKind.Exhaust => SetStopCondition(stop),
             _ => false,
         };
     }

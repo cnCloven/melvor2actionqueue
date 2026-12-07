@@ -33,8 +33,10 @@ internal sealed class MainForm : Form
         };
         var located = ActiveActionQueue.GameInstalls.Locate(AppContext.BaseDirectory, SteamLibraries.FindMelvorExecutables());
         var queue = new QueueForm(located) { Dock = DockStyle.Fill };
+        queue.HeightChanged += height => ClientSize = new Size(ClientSize.Width, Math.Max(560, height + _status.Height));
         Controls.Add(queue);
         Controls.Add(_status);
+        ClientSize = new Size(560, Math.Max(560, queue.RequestedHeight + _status.Height));
         _watch.Tick += WatchGame;
     }
 

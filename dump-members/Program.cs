@@ -62,6 +62,10 @@ else if (mode == "save4")
 {
     ScanSave4(reader, decoder, lines);
 }
+else if (mode == "recipe")
+{
+    ScanRecipe(reader, decoder, lines);
+}
 else
 {
     ScanTryStart(reader, decoder, lines);
@@ -394,6 +398,171 @@ void ScanStopOption(MetadataReader rdr, SignatureDecoder<string, object?> deco, 
     }
 }
 
+void ScanRecipe(MetadataReader rdr, SignatureDecoder<string, object?> deco, List<string> outLines)
+{
+    outLines.Add("==== 类型名含 Recipe（排除 View/Form/UI）====");
+    foreach (var handle in rdr.TypeDefinitions)
+    {
+        var type = rdr.GetTypeDefinition(handle);
+        var name = rdr.GetString(type.Name);
+        if (!name.Contains("Recipe", StringComparison.Ordinal))
+            continue;
+        if (name.Contains("View", StringComparison.Ordinal) || name.Contains("Form", StringComparison.Ordinal) || name.Contains("UI", StringComparison.Ordinal))
+            continue;
+        outLines.Add("类型 " + FullName(type));
+        foreach (var propertyHandle in type.GetProperties())
+        {
+            var property = rdr.GetPropertyDefinition(propertyHandle);
+            var pname = rdr.GetString(property.Name);
+            if (pname.Contains("Requirement", StringComparison.Ordinal) || pname.Contains("Input", StringComparison.Ordinal)
+                || pname.Contains("Item", StringComparison.Ordinal) || pname.Contains("Ingredient", StringComparison.Ordinal)
+                || pname.Contains("Resource", StringComparison.Ordinal) || pname.Contains("Cost", StringComparison.Ordinal)
+                || pname.Contains("Consume", StringComparison.Ordinal))
+                outLines.Add("  属性 " + pname);
+        }
+    }
+
+    outLines.Add("==== 关键配方类型全部属性（含类型）====");
+    var keyRecipes = new[] { "ArtisanRecipe", "CookingRecipe", "GrainMillRecipe", "ActiveCookingRecipe", "ActiveArtisanRecipe", "ActiveCraftingRecipe`2", "ActiveCategorizedRecipe`2", "CookingSelectedRecipeContainer", "ArtisanSelectedRecipeContainer", "WoodcuttingRecipe", "MiningRecipe", "FishingRecipe", "FiremakingRecipe" };
+    foreach (var handle in rdr.TypeDefinitions)
+    {
+        var type = rdr.GetTypeDefinition(handle);
+        var name = rdr.GetString(type.Name);
+        if (!keyRecipes.Contains(name))
+            continue;
+        outLines.Add("类型 " + FullName(type));
+        var baseRef = type.BaseType;
+        if (!baseRef.IsNil)
+        {
+            if (baseRef.Kind == HandleKind.TypeDefinition)
+                outLines.Add("  基类 " + FullName(rdr.GetTypeDefinition((TypeDefinitionHandle)baseRef)));
+            if (baseRef.Kind == HandleKind.TypeReference)
+                outLines.Add("  基类 " + RefName(rdr.GetTypeReference((TypeReferenceHandle)baseRef)));
+        }
+
+        foreach (var propertyHandle in type.GetProperties())
+        {
+            var property = rdr.GetPropertyDefinition(propertyHandle);
+            var pname = rdr.GetString(property.Name);
+            var ptype = PropertyType(rdr, deco, property);
+            outLines.Add("  属性 " + pname + " : " + ptype);
+        }
+    }
+
+    outLines.Add("==== Hunting/Agility 命名空间全部类型 ====");
+    foreach (var handle in rdr.TypeDefinitions)
+    {
+        var type = rdr.GetTypeDefinition(handle);
+        var space = rdr.GetString(type.Namespace);
+        if (!space.Contains("Hunting", StringComparison.Ordinal) && !space.Contains("Agility", StringComparison.Ordinal))
+            continue;
+        outLines.Add("类型 " + FullName(type));
+    }
+
+    outLines.Add("==== 各技能配方类型是否带 Ingredients ====");
+    foreach (var handle in rdr.TypeDefinitions)
+    {
+        var type = rdr.GetTypeDefinition(handle);
+        var name = rdr.GetString(type.Name);
+        if (!name.EndsWith("Recipe", StringComparison.Ordinal) || name.Contains("Json", StringComparison.Ordinal) || name.Contains("Model", StringComparison.Ordinal))
+            continue;
+        var hasIngredients = false;
+        var hasProduct = false;
+        foreach (var propertyHandle in type.GetProperties())
+        {
+            var pname = rdr.GetString(rdr.GetPropertyDefinition(propertyHandle).Name);
+            if (pname == "Ingredients")
+                hasIngredients = true;
+            if (pname is "Product" or "Products")
+                hasProduct = true;
+        }
+
+        outLines.Add(FullName(type) + " Ingredients=" + hasIngredients + " Product=" + hasProduct);
+    }
+
+    outLines.Add("==== CookingRecipe 全部成员 ====");
+    foreach (var handle in rdr.TypeDefinitions)
+    {
+        var type = rdr.GetTypeDefinition(handle);
+        if (rdr.GetString(type.Name) != "CookingRecipe")
+            continue;
+        outLines.Add("类型 " + FullName(type));
+        foreach (var methodHandle in type.GetMethods())
+        {
+            var method = rdr.GetMethodDefinition(methodHandle);
+            outLines.Add("  方法 " + rdr.GetString(method.Name) + " " + Describe(rdr, deco, method));
+        }
+
+        foreach (var propertyHandle in type.GetProperties())
+        {
+            var property = rdr.GetPropertyDefinition(propertyHandle);
+            outLines.Add("  属性 " + rdr.GetString(property.Name) + " : " + PropertyType(rdr, deco, property));
+        }
+
+        foreach (var fieldHandle in type.GetFields())
+        {
+            var field = rdr.GetFieldDefinition(fieldHandle);
+            outLines.Add("  字段 " + rdr.GetString(field.Name));
+        }
+    }
+
+    outLines.Add("==== ItemQuantity / RecipeIngredients.Items 元素类型 ====");
+    foreach (var handle in rdr.TypeDefinitions)
+    {
+        var type = rdr.GetTypeDefinition(handle);
+        var name = rdr.GetString(type.Name);
+        if (name is not ("ItemQuantity" or "RecipeIngredients" or "CurrencyQuantity"))
+            continue;
+        outLines.Add("类型 " + FullName(type));
+        foreach (var propertyHandle in type.GetProperties())
+        {
+            var property = rdr.GetPropertyDefinition(propertyHandle);
+            var pname = rdr.GetString(property.Name);
+            var ptype = PropertyType(rdr, deco, property);
+            outLines.Add("  属性 " + pname + " : " + ptype);
+        }
+    }
+
+    outLines.Add("==== ActionComponent 及子类含 Requirement/Input/Ingredient 的属性 ====");
+    TypeDefinitionHandle? rootHandle = null;
+    foreach (var handle in rdr.TypeDefinitions)
+    {
+        var type = rdr.GetTypeDefinition(handle);
+        if (rdr.GetString(type.Name) == "ActionComponent")
+        {
+            rootHandle = handle;
+            break;
+        }
+    }
+
+    if (rootHandle == null)
+    {
+        outLines.Add("没找到 ActionComponent");
+        return;
+    }
+
+    var targets = new List<TypeDefinitionHandle> { rootHandle.Value };
+    foreach (var handle in rdr.TypeDefinitions)
+    {
+        if (!handle.Equals(rootHandle.Value) && DerivesFrom(rdr, handle, rootHandle.Value))
+            targets.Add(handle);
+    }
+
+    foreach (var handle in targets)
+    {
+        var type = rdr.GetTypeDefinition(handle);
+        foreach (var propertyHandle in type.GetProperties())
+        {
+            var property = rdr.GetPropertyDefinition(propertyHandle);
+            var pname = rdr.GetString(property.Name);
+            if (pname.Contains("Requirement", StringComparison.Ordinal) || pname.Contains("Input", StringComparison.Ordinal)
+                || pname.Contains("Ingredient", StringComparison.Ordinal) || pname.Contains("Resource", StringComparison.Ordinal)
+                || pname.Contains("Consume", StringComparison.Ordinal))
+                outLines.Add(FullName(type) + " 属性 " + pname);
+        }
+    }
+}
+
 bool DerivesFrom(MetadataReader rdr, TypeDefinitionHandle start, TypeDefinitionHandle target)
 {
     var seen = new HashSet<TypeDefinitionHandle>();
@@ -419,6 +588,19 @@ bool DerivesFrom(MetadataReader rdr, TypeDefinitionHandle start, TypeDefinitionH
     }
 
     return false;
+}
+
+string PropertyType(MetadataReader rdr, SignatureDecoder<string, object?> deco, PropertyDefinition property)
+{
+    try
+    {
+        var signature = property.DecodeSignature(new SignatureNames(), (object?)null);
+        return signature.ReturnType;
+    }
+    catch (Exception)
+    {
+        return "签名未能读出";
+    }
 }
 
 string Describe(MetadataReader rdr, SignatureDecoder<string, object?> deco, MethodDefinition method)

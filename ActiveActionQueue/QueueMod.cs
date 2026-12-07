@@ -234,8 +234,8 @@ sealed class QueueSession
 
         if (outcome.WriteCatalog && game != null)
         {
-            var actions = LiveWorld.ListActions(game);
-            CatalogStore.Write(Path.Combine(_directory, "catalog.json"), actions);
+            var skills = LiveWorld.ListSkills(game);
+            CatalogStore.Write(Path.Combine(_directory, "catalog.json"), skills);
         }
 
         if (outcome.Start && outcome.ActionId != null && outcome.Stop != null && game != null)
@@ -461,24 +461,253 @@ static class LiveWorld
         return entity?.GetType().GetProperty("Id")?.GetValue(entity) as string == actionId;
     }
 
-    public static List<CatalogEntry> ListActions(object game)
+    public static List<CatalogNode> ListSkills(object game)
     {
-        var listed = new List<CatalogEntry>();
-        var seen = new HashSet<string>(StringComparer.Ordinal);
+        var listed = new List<CatalogNode>();
         var entities = game.GetType().GetProperty("Entities")?.GetValue(game);
         var all = entities?.GetType().GetMethod("GetAllObjects")?.Invoke(entities, null) as System.Collections.IEnumerable;
         if (all == null)
             return listed;
         foreach (var entity in all)
         {
-            if (entity != null)
-                Collect(entity, 0, listed, seen);
+            if (entity == null)
+                continue;
+            var skill = BuildSkill(entity);
+            if (skill != null && skill.Children.Count > 0)
+                listed.Add(skill);
         }
 
         return listed;
     }
 
-    static void Collect(object obj, int depth, List<CatalogEntry> listed, HashSet<string> seen)
+    static CatalogNode? BuildSkill(object entity)
+    {
+        var eid = entity.GetType().GetProperty("Id")?.GetValue(entity) as string;
+        if (string.IsNullOrEmpty(eid))
+            return null;
+        var skill = new CatalogNode { Id = eid, Name = DisplayNameOf(entity) };
+        if (entity.GetType().GetProperty("Components")?.GetValue(entity) is System.Collections.IDictionary comps)
+        {
+            foreach (var value in comps.Values)
+            {
+                if (value == null || !IsActionComponent(value))
+                    continue;
+                var maps = BuildRecipeMaps(value);
+                if (FillFromGroups(skill, value, "ActiveCategories", maps))
+                    return skill;
+                if (FillFromGroups(skill, value, "Locations", maps))
+                    return skill;
+                break;
+            }
+        }
+
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        CollectLeaves(entity, 0, skill.Children, seen);
+        return skill;
+    }
+
+    sealed class RecipeMaps
+    {
+        public Dictionary<object?, string> ByRef { get; } = new();
+        public Dictionary<string, string> ByName { get; } = new(StringComparer.Ordinal);
+        public Dictionary<string, string> IdToName { get; } = new(StringComparer.Ordinal);
+    }
+
+    static bool FillFromGroups(CatalogNode skill, object component, string propertyName, RecipeMaps maps)
+    {
+        object? pv;
+        try
+        {
+            pv = component.GetType().GetProperty(propertyName)?.GetValue(component);
+        }
+        catch (Exception)
+        {
+            return false;
+        }
+
+        if (pv is not System.Collections.IEnumerable seq || pv is string)
+            return false;
+        var any = false;
+        foreach (var item in seq)
+        {
+            if (item == null)
+                continue;
+            var key = item.GetType().GetProperty("Key")?.GetValue(item);
+            var keyId = key?.GetType().GetProperty("Id")?.GetValue(key) as string ?? "";
+            var val = item.GetType().GetProperty("Value")?.GetValue(item);
+            if (string.IsNullOrEmpty(keyId) || val == null)
+                continue;
+            var group = new CatalogNode { Id = keyId, Name = GroupNameOf(val) };
+            FillRecipeChildren(group, val, maps);
+            skill.Children.Add(group);
+            any = true;
+        }
+
+        return any;
+    }
+
+    static void FillRecipeChildren(CatalogNode parent, object node, RecipeMaps maps)
+    {
+        foreach (var prop in node.GetType().GetProperties(BindingFlags.Public | BindingFlags.Instance))
+        {
+            if (prop.GetIndexParameters().Length > 0 || !prop.Name.Contains("Recipe", StringComparison.Ordinal))
+                continue;
+            object? pv;
+            try
+            {
+                pv = prop.GetValue(node);
+            }
+            catch (Exception)
+            {
+                continue;
+            }
+
+            if (pv is not System.Collections.IEnumerable seq || pv is string)
+                continue;
+            foreach (var item in seq)
+            {
+                if (item == null)
+                    continue;
+                var key = item.GetType().GetProperty("Key")?.GetValue(item);
+                var keyId = key?.GetType().GetProperty("Id")?.GetValue(key) as string ?? "";
+                var val = item.GetType().GetProperty("Value")?.GetValue(item);
+                var target = val ?? item;
+                var id = target.GetType().GetProperty("Id")?.GetValue(target) as string ?? "";
+                if ((string.IsNullOrEmpty(id) || id == "?") && maps.ByRef.TryGetValue(target, out var byRef))
+                    id = byRef;
+                else if ((string.IsNullOrEmpty(id) || id == "?") && maps.ByName.TryGetValue(DisplayNameOf(target), out var byName))
+                    id = byName;
+                if (string.IsNullOrEmpty(id))
+                    continue;
+                var name = DisplayNameOf(target);
+                if (string.IsNullOrEmpty(name) && maps.IdToName.TryGetValue(id, out var mappedName))
+                    name = mappedName;
+                parent.Children.Add(CatalogNode.Leaf(id, name));
+            }
+        }
+    }
+
+    static RecipeMaps BuildRecipeMaps(object component)
+    {
+        var maps = new RecipeMaps();
+        foreach (var prop in component.GetType().GetProperties(BindingFlags.Public | BindingFlags.Instance))
+        {
+            if (prop.GetIndexParameters().Length > 0 || prop.Name is not ("ActiveRecipes" or "Recipes"))
+                continue;
+            object? pv;
+            try
+            {
+                pv = prop.GetValue(component);
+            }
+            catch (Exception)
+            {
+                continue;
+            }
+
+            if (pv is not System.Collections.IEnumerable seq || pv is string)
+                continue;
+            foreach (var item in seq)
+            {
+                if (item == null)
+                    continue;
+                var key = item.GetType().GetProperty("Key")?.GetValue(item);
+                var keyId = key?.GetType().GetProperty("Id")?.GetValue(key) as string;
+                var val = item.GetType().GetProperty("Value")?.GetValue(item);
+                if (keyId == null || val == null)
+                    continue;
+                maps.ByRef[val] = keyId;
+                var vname = DisplayNameOf(val);
+                if (!string.IsNullOrEmpty(vname) && !maps.ByName.ContainsKey(vname))
+                    maps.ByName[vname] = keyId;
+            }
+        }
+
+        var config = component.GetType().GetProperty("Config")?.GetValue(component);
+        if (config != null)
+        {
+            foreach (var prop in config.GetType().GetProperties(BindingFlags.Public | BindingFlags.Instance))
+            {
+                if (prop.GetIndexParameters().Length > 0 || !prop.Name.Contains("Recipe", StringComparison.Ordinal))
+                    continue;
+                object? pv;
+                try
+                {
+                    pv = prop.GetValue(config);
+                }
+                catch (Exception)
+                {
+                    continue;
+                }
+
+                if (pv is not System.Collections.IEnumerable seq || pv is string)
+                    continue;
+                foreach (var item in seq)
+                {
+                    if (item == null)
+                        continue;
+                    var key = item.GetType().GetProperty("Key")?.GetValue(item);
+                    var keyId = key?.GetType().GetProperty("Id")?.GetValue(key) as string;
+                    var val = item.GetType().GetProperty("Value")?.GetValue(item);
+                    var target = val ?? item;
+                    var id = target.GetType().GetProperty("Id")?.GetValue(target) as string ?? keyId ?? "";
+                    var vname = DisplayNameOf(target);
+                    if (!string.IsNullOrEmpty(id) && !string.IsNullOrEmpty(vname) && !maps.IdToName.ContainsKey(id))
+                        maps.IdToName[id] = vname;
+                }
+            }
+        }
+
+        return maps;
+    }
+
+    static string GroupNameOf(object group)
+    {
+        var name = DisplayNameOf(group);
+        if (!string.IsNullOrEmpty(name))
+            return name;
+        foreach (var propName in new[] { "Data", "Location" })
+        {
+            object? pv;
+            try
+            {
+                pv = group.GetType().GetProperty(propName)?.GetValue(group);
+            }
+            catch (Exception)
+            {
+                continue;
+            }
+
+            if (pv == null)
+                continue;
+            var nested = DisplayNameOf(pv);
+            if (!string.IsNullOrEmpty(nested))
+                return nested;
+        }
+
+        return "";
+    }
+
+    static bool IsActionComponent(object component)
+    {
+        for (var type = component.GetType(); type != null; type = type.BaseType)
+        {
+            if (type.Name == "ActionComponent")
+                return true;
+        }
+
+        return false;
+    }
+
+    static string DisplayNameOf(object obj)
+    {
+        var display = obj.GetType().GetProperty("DisplayName")?.GetValue(obj);
+        var name = display?.GetType().GetProperty("Text")?.GetValue(display) as string;
+        if (!string.IsNullOrWhiteSpace(name))
+            return name;
+        return display?.ToString() ?? obj.GetType().GetProperty("Id")?.GetValue(obj) as string ?? "";
+    }
+
+    internal static void CollectLeaves(object obj, int depth, List<CatalogNode> leaves, HashSet<string> seen)
     {
         if (depth > 3)
             return;
@@ -508,7 +737,7 @@ static class LiveWorld
                 foreach (var child in dictionary.Values)
                 {
                     if (child != null)
-                        Collect(child, depth + 1, listed, seen);
+                        CollectLeaves(child, depth + 1, leaves, seen);
                 }
 
                 continue;
@@ -516,7 +745,7 @@ static class LiveWorld
 
             if (property.Name == "Config")
             {
-                Collect(value, depth + 1, listed, seen);
+                CollectLeaves(value, depth + 1, leaves, seen);
                 continue;
             }
 
@@ -525,27 +754,22 @@ static class LiveWorld
                 foreach (var item in sequence)
                 {
                     if (item != null)
-                        TryAdd(item, listed, seen);
+                        TryAddLeaf(item, leaves, seen);
                 }
             }
         }
     }
 
-    static void TryAdd(object item, List<CatalogEntry> listed, HashSet<string> seen)
+    static void TryAddLeaf(object item, List<CatalogNode> leaves, HashSet<string> seen)
     {
         if (item.GetType().GetProperty("Id")?.GetValue(item) is not string id || id.Length == 0)
             return;
         if (!seen.Add(id))
             return;
-        var display = item.GetType().GetProperty("DisplayName")?.GetValue(item);
-        var name = display?.GetType().GetProperty("Text")?.GetValue(display) as string;
-        if (string.IsNullOrWhiteSpace(name))
-            name = display?.ToString();
-        if (string.IsNullOrWhiteSpace(name))
-            name = id;
-        listed.Add(new CatalogEntry(id, name));
+        leaves.Add(CatalogNode.Leaf(id, DisplayNameOf(item)));
     }
 }
+
 
 static class LiveStop
 {
@@ -918,6 +1142,7 @@ static class LiveStop
             StopKind.Quantity => MakeQuantityOption(game, stop, log),
             StopKind.Level => MakeLevelOption(game, stop),
             StopKind.CraftCount => MakeCraftCountOption(game, actionId, stop),
+            StopKind.Exhaust => MakeExhaustOption(game, actionId, log),
             _ => null,
         };
         if (option == null)
@@ -1030,6 +1255,102 @@ static class LiveStop
         }
 
         return null;
+    }
+
+    static object? MakeExhaustOption(object game, string actionId, ModLog log)
+    {
+        var wallet = FindInventoryWallet(game, log);
+        log.Line("E wallet=" + (wallet?.GetType().FullName ?? "null"));
+        if (wallet == null)
+            return null;
+        var items = new List<object>();
+        var currencies = new List<object>();
+        var found = false;
+        foreach (var entity in EnumerateEntities(game))
+        {
+            if (entity == null)
+                continue;
+            var component = FindActionComponent(entity, actionId);
+            if (component == null)
+                continue;
+            var recipe = FindRecipe(component, actionId);
+            if (recipe == null)
+                continue;
+            var ingredients = recipe.GetType().GetProperty("Ingredients")?.GetValue(recipe);
+            if (ingredients != null)
+            {
+                if (ingredients.GetType().GetProperty("Items")?.GetValue(ingredients) is System.Collections.IEnumerable itemList)
+                {
+                    foreach (var iq in itemList)
+                    {
+                        if (iq == null)
+                            continue;
+                        var item = iq.GetType().GetProperty("Item")?.GetValue(iq);
+                        if (item == null)
+                            continue;
+                        items.Add(item);
+                        found = true;
+                        log.Line("E item=" + (item.GetType().GetProperty("Id")?.GetValue(item) as string ?? "?"));
+                    }
+                }
+
+                if (ingredients.GetType().GetProperty("Currencies")?.GetValue(ingredients) is System.Collections.IEnumerable currencyList)
+                {
+                    foreach (var cq in currencyList)
+                    {
+                        if (cq == null)
+                            continue;
+                        var currency = cq.GetType().GetProperty("Currency")?.GetValue(cq);
+                        if (currency == null)
+                            continue;
+                        currencies.Add(currency);
+                        found = true;
+                        log.Line("E currency=" + (currency.GetType().GetProperty("Id")?.GetValue(currency) as string ?? "?"));
+                    }
+                }
+            }
+
+            break;
+        }
+
+        if (!found && TryData(game, "GamesByMalcs.Melvor2.Data.Items.Item", actionId, out var fallbackItem) && fallbackItem != null)
+        {
+            items.Add(fallbackItem);
+            found = true;
+            log.Line("E fallback item=" + actionId);
+        }
+
+        if (!found || items.Count == 0)
+        {
+            log.Line("E 读不出配方输入，失败");
+            return null;
+        }
+
+        var type = game.GetType().Assembly.GetType("GamesByMalcs.Melvor2.Components.Actions.StopOptions.IngredientsRemainingStopOption");
+        log.Line("E type=" + (type?.FullName ?? "null"));
+        var ctor = type?.GetConstructors().FirstOrDefault(c =>
+        {
+            var p = c.GetParameters();
+            return p.Length == 3 && p[0].ParameterType.IsInstanceOfType(wallet);
+        });
+        log.Line("E ctor=" + (ctor == null ? "null" : string.Join(",", ctor.GetParameters().Select(x => x.ParameterType.Name))));
+        if (ctor == null)
+            return null;
+        var itemArray = Array.CreateInstance(items[0].GetType(), items.Count);
+        for (var i = 0; i < items.Count; i++)
+            itemArray.SetValue(items[i], i);
+        var currencyType = currencies.Count > 0 ? currencies[0].GetType() : game.GetType().Assembly.GetType("GamesByMalcs.Melvor2.Data.Currencies.Currency");
+        if (currencyType == null)
+            return null;
+        var currencyArray = Array.CreateInstance(currencyType, currencies.Count);
+        for (var i = 0; i < currencies.Count; i++)
+            currencyArray.SetValue(currencies[i], i);
+        var option = ctor.Invoke(new object?[] { wallet, itemArray, currencyArray });
+        var quantity = option!.GetType().GetProperty("Quantity");
+        if (quantity?.CanWrite != true)
+            return null;
+        quantity.SetValue(option, quantity.PropertyType == typeof(long) ? 0L : 0);
+        return option;
     }
 
     static object? FindRecipe(object component, string actionId)
@@ -1217,9 +1538,8 @@ static class LiveStop
         if (entity.GetType().GetProperty("Id")?.GetValue(entity) as string == actionId)
             return true;
         var seen = new HashSet<string>(StringComparer.Ordinal);
-        var listed = new List<CatalogEntry>();
-        var collect = typeof(LiveWorld).GetMethod("Collect", BindingFlags.NonPublic | BindingFlags.Static);
-        collect?.Invoke(null, new object?[] { entity, 0, listed, seen });
-        return listed.Any(entry => entry.Id == actionId);
+        var leaves = new List<CatalogNode>();
+        LiveWorld.CollectLeaves(entity, 0, leaves, seen);
+        return leaves.Any(entry => entry.Id == actionId);
     }
 }

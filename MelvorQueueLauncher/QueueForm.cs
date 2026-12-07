@@ -4,23 +4,49 @@ using ActiveActionQueue;
 
 internal sealed class QueueForm : UserControl
 {
+    private const int MaxLevels = 4;
+    private const int RowHeight = 30;
+    private const int EndRowsInfinite = 4;
+    private const int EndRowsMaterial = 5;
+    private const int MinListArea = 282;
+    private const int ReasonStrip = 48;
+
+    private static readonly HashSet<string> InfiniteSkills = new(StringComparer.Ordinal)
+    {
+        "MelvorBase:Woodcutting",
+        "MelvorBase:Mining",
+        "MelvorBase:Fishing",
+        "MelvorBase:Thieving",
+        "MelvorBase:Agility",
+    };
+
     private readonly GameLocation _location;
     private readonly ListBox _items = new();
-    private readonly ComboBox _actions = new() { DropDownStyle = ComboBoxStyle.DropDownList };
-    private readonly ComboBox _kinds = new() { DropDownStyle = ComboBoxStyle.DropDownList };
-    private readonly TextBox _itemId = new();
-    private readonly TextBox _amount = new();
-    private readonly TextBox _skillId = new();
+    private readonly Label[] _levelLabels = new Label[MaxLevels];
+    private readonly ComboBox[] _levels = new ComboBox[MaxLevels];
+    private readonly RadioButton _levelRadio = new() { Text = "等级" };
+    private readonly TextBox _levelInput = new();
+    private readonly RadioButton _countRadio = new() { Text = "次数" };
+    private readonly TextBox _countInput = new();
+    private readonly RadioButton _consumeRadio = new() { Text = "消耗次数" };
+    private readonly TextBox _consumeInput = new();
+    private readonly RadioButton _reachRadio = new() { Text = "到达等级" };
+    private readonly TextBox _reachInput = new();
+    private readonly RadioButton _exhaustRadio = new() { Text = "耗尽" };
     private readonly Button _add = new() { Text = "添加" };
-    private readonly Button _up = new() { Text = "上移" };
-    private readonly Button _down = new() { Text = "下移" };
-    private readonly Button _pause = new() { Text = "暂停" };
-    private readonly Button _continue = new() { Text = "继续" };
-    private readonly Label _reason = new() { AutoSize = false, Height = 48 };
+    private readonly Label _reason = new() { AutoSize = false, Height = ReasonStrip };
+    private readonly TableLayoutPanel _editor;
+    private readonly TableLayoutPanel _endBox;
+    private readonly TableLayoutPanel _infiniteGroup;
+    private readonly TableLayoutPanel _materialGroup;
     private readonly System.Windows.Forms.Timer _refresh = new() { Interval = 1000 };
-    private IReadOnlyList<CatalogEntry>? _catalog;
+    private IReadOnlyList<CatalogNode>? _catalog;
     private string? _catalogStamp;
     private string? _planStamp;
+    private bool _suppressEvents;
+    private bool? _skillIsInfinite;
+
+    internal event Action<int>? HeightChanged;
 
     internal QueueForm(GameLocation location)
     {
@@ -32,79 +58,216 @@ internal sealed class QueueForm : UserControl
         _reason.Dock = DockStyle.Top;
         _reason.TextAlign = ContentAlignment.MiddleLeft;
 
-        var buttons = new FlowLayoutPanel { Dock = DockStyle.Bottom, Height = 44, FlowDirection = FlowDirection.LeftToRight };
-        buttons.Controls.AddRange(new Control[] { _add, _up, _down, _pause, _continue });
+        _editor = new TableLayoutPanel { Dock = DockStyle.Bottom, ColumnCount = 2, RowCount = MaxLevels };
+        _editor.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 110));
+        _editor.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        for (var i = 0; i < MaxLevels; i++)
+        {
+            _levelLabels[i] = new Label { TextAlign = ContentAlignment.MiddleLeft };
+            _levels[i] = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList };
+            AddRow(_editor, i, i == 0 ? "技能" : "子级" + i, _levelLabels[i], _levels[i]);
+        }
 
-        var editor = new TableLayoutPanel { Dock = DockStyle.Bottom, Height = 150, ColumnCount = 2, RowCount = 5 };
-        editor.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 110));
-        editor.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        _kinds.Items.AddRange(new object[] { "物品或货币数量", "等级", "制作次数", "银行满" });
-        _kinds.SelectedIndex = 0;
-        AddRow(editor, 0, "主动作", _actions);
-        AddRow(editor, 1, "停止条件", _kinds);
-        AddRow(editor, 2, "物品或货币", _itemId);
-        AddRow(editor, 3, "数量或等级", _amount);
-        AddRow(editor, 4, "技能 / 次数", _skillId);
+        var endLabel = new Label { TextAlign = ContentAlignment.MiddleLeft, Text = "结束条件" };
+        endLabel.Dock = DockStyle.Fill;
+
+        _infiniteGroup = BuildRadioGroup((_levelRadio, _levelInput), (_countRadio, _countInput));
+        _materialGroup = BuildRadioGroup((_consumeRadio, _consumeInput), (_reachRadio, _reachInput), (_exhaustRadio, null));
+
+        _endBox = new TableLayoutPanel { Dock = DockStyle.Bottom, ColumnCount = 1 };
+        _endBox.RowStyles.Add(new RowStyle(SizeType.Absolute, RowHeight));
+        _endBox.RowStyles.Add(new RowStyle(SizeType.Absolute, RowHeight * 2));
+        _endBox.RowStyles.Add(new RowStyle(SizeType.Absolute, RowHeight * 3));
+        _endBox.RowStyles.Add(new RowStyle(SizeType.Absolute, RowHeight));
+        _endBox.Controls.Add(endLabel, 0, 0);
+        _endBox.Controls.Add(_infiniteGroup, 0, 1);
+        _endBox.Controls.Add(_materialGroup, 0, 2);
+        _add.Dock |= DockStyle.Fill;
+        _add.Margin = new Padding(0);
+        _endBox.Controls.Add(_add, 0, 3);
 
         Controls.Add(_items);
-        Controls.Add(editor);
-        Controls.Add(buttons);
+        Controls.Add(_editor);
+        Controls.Add(_endBox);
         Controls.Add(_reason);
 
+        for (var i = 0; i < MaxLevels; i++)
+        {
+            var level = i;
+            _levels[i].SelectedIndexChanged += (_, _) => OnLevelChanged(level);
+        }
+
+        foreach (var radio in new[] { _levelRadio, _countRadio, _consumeRadio, _reachRadio, _exhaustRadio })
+            radio.CheckedChanged += (_, _) => UpdateInputs();
+
+        foreach (var input in new[] { _levelInput, _countInput, _consumeInput, _reachInput })
+            input.TextChanged += (_, _) => ApplyEnabled();
+
         _add.Click += (_, _) => AddSelected();
-        _up.Click += (_, _) => MoveSelected(-1);
-        _down.Click += (_, _) => MoveSelected(1);
-        _pause.Click += (_, _) => SetPaused(true);
-        _continue.Click += (_, _) => SetPaused(false);
-        _kinds.SelectedIndexChanged += (_, _) => ShowKindFields();
-        _actions.SelectedIndexChanged += (_, _) => ApplyEnabled();
         _items.SelectedIndexChanged += (_, _) => ApplyEnabled();
         _refresh.Tick += (_, _) => Reload(false);
         _refresh.Start();
-        ShowKindFields();
+        UpdateEndBox();
         Reload(true);
     }
 
-    private static void AddRow(TableLayoutPanel table, int row, string label, Control editor)
+    internal int RequestedHeight => ReasonStrip + EditorHeight + EndBoxHeight + MinListArea;
+
+    private int EditorHeight
     {
-        table.RowStyles.Add(new RowStyle(SizeType.Absolute, 30));
-        table.Controls.Add(new Label { Text = label, TextAlign = ContentAlignment.MiddleLeft, Dock = DockStyle.Fill }, 0, row);
+        get
+        {
+            var height = 0;
+            for (var i = 0; i < MaxLevels; i++)
+            {
+                if (_levelLabels[i].Visible)
+                    height += RowHeight;
+            }
+
+            return height;
+        }
+    }
+
+    private int EndBoxHeight
+    {
+        get
+        {
+            if (!_endBox.Visible)
+                return 0;
+            return (_skillIsInfinite == true ? EndRowsInfinite : EndRowsMaterial) * RowHeight;
+        }
+    }
+
+    private static void AddRow(TableLayoutPanel table, int row, string labelText, Label label, Control editor)
+    {
+        table.RowStyles.Add(new RowStyle(SizeType.Absolute, RowHeight));
+        label.Text = labelText;
+        label.Dock = DockStyle.Fill;
+        table.Controls.Add(label, 0, row);
         editor.Dock = DockStyle.Fill;
         table.Controls.Add(editor, 1, row);
     }
 
-    private void ShowKindFields()
+    private static TableLayoutPanel BuildRadioGroup(params (RadioButton Radio, TextBox? Input)[] rows)
     {
-        var kind = SelectedKind();
-        _itemId.Enabled = kind == StopKind.Quantity;
-        _amount.Enabled = kind is StopKind.Quantity or StopKind.Level;
-        _skillId.Enabled = kind is StopKind.Level or StopKind.CraftCount;
-        if (kind == StopKind.Level)
-            _amount.PlaceholderText = "等级";
-        else if (kind == StopKind.Quantity)
-            _amount.PlaceholderText = "数量";
-        else
-            _amount.PlaceholderText = "";
-        if (kind == StopKind.CraftCount)
-            _skillId.PlaceholderText = "次数";
-        else if (kind == StopKind.Level)
-            _skillId.PlaceholderText = "技能 id";
-        else
-            _skillId.PlaceholderText = "";
+        var table = new TableLayoutPanel { ColumnCount = 2 };
+        table.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 110));
+        table.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        for (var i = 0; i < rows.Length; i++)
+        {
+            table.RowStyles.Add(new RowStyle(SizeType.Absolute, RowHeight));
+            var radio = rows[i].Radio;
+            radio.Dock |= DockStyle.Fill;
+            radio.Margin = new Padding(0);
+            table.Controls.Add(radio, 0, i);
+            if (rows[i].Input != null)
+            {
+                var input = rows[i].Input!;
+                input.Dock |= DockStyle.Fill;
+                input.Margin = new Padding(0);
+                table.Controls.Add(input, 1, i);
+            }
+            else
+            {
+                table.Controls.Add(new Label(), 1, i);
+            }
+        }
+
+        return table;
     }
 
-    private StopKind SelectedKind() => _kinds.SelectedIndex switch
+    private bool IsSkillSelected() => SelectedNode(0) != null;
+
+    private bool IsInfiniteSkillSelected()
     {
-        1 => StopKind.Level,
-        2 => StopKind.CraftCount,
-        3 => StopKind.BankFull,
-        _ => StopKind.Quantity,
-    };
+        var skillId = SelectedNode(0)?.Id ?? "";
+        return InfiniteSkills.Contains(skillId);
+    }
+
+    private void UpdateEndBox()
+    {
+        var skillSelectedNow = IsSkillSelected();
+        var infiniteNow = skillSelectedNow && IsInfiniteSkillSelected();
+        var changed = _endBox.Visible != skillSelectedNow || (_skillIsInfinite ?? false) != infiniteNow;
+        if (!skillSelectedNow)
+        {
+            if (_endBox.Visible)
+                _endBox.Visible = false;
+            if (_skillIsInfinite != null)
+                UncheckAllRadios();
+            _skillIsInfinite = null;
+        }
+        else
+        {
+            if (!_endBox.Visible)
+                _endBox.Visible = true;
+            _infiniteGroup.Visible = infiniteNow;
+            _materialGroup.Visible = !infiniteNow;
+            _endBox.RowStyles[1] = new RowStyle(SizeType.Absolute, infiniteNow ? RowHeight * 2 : 0);
+            _endBox.RowStyles[2] = new RowStyle(SizeType.Absolute, infiniteNow ? 0 : RowHeight * 3);
+            if (_skillIsInfinite != infiniteNow)
+            {
+                _skillIsInfinite = infiniteNow;
+                UncheckAllRadios();
+                if (infiniteNow)
+                    _levelRadio.Checked = true;
+                else
+                    _consumeRadio.Checked = true;
+            }
+        }
+
+        UpdateInputs();
+        ApplyEnabled();
+        if (changed)
+            HeightChanged?.Invoke(RequestedHeight);
+    }
+
+    private void UncheckAllRadios()
+    {
+        foreach (var radio in new[] { _levelRadio, _countRadio, _consumeRadio, _reachRadio, _exhaustRadio })
+            radio.Checked = false;
+    }
+
+    private void UpdateInputs()
+    {
+        if (_skillIsInfinite == true)
+            SetInputEnabled(_levelInput, _levelRadio.Checked);
+        else
+            SetInputEnabled(_levelInput, false);
+        if (_skillIsInfinite == true)
+            SetInputEnabled(_countInput, _countRadio.Checked);
+        else
+            SetInputEnabled(_countInput, false);
+        if (_skillIsInfinite == false)
+            SetInputEnabled(_consumeInput, _consumeRadio.Checked);
+        else
+            SetInputEnabled(_consumeInput, false);
+        if (_skillIsInfinite == false)
+            SetInputEnabled(_reachInput, _reachRadio.Checked);
+        else
+            SetInputEnabled(_reachInput, false);
+    }
+
+    private static void SetInputEnabled(TextBox input, bool enabled) => input.Enabled = enabled;
 
     private void Reload(bool force)
     {
         if (!_location.IsUnique || _location.ModDirectory == null)
         {
+            if (_catalog != null)
+            {
+                try
+                {
+                    _suppressEvents = true;
+                    for (var i = 0; i < MaxLevels; i++)
+                        ClearItems(_levels[i]);
+                }
+                finally
+                {
+                    _suppressEvents = false;
+                }
+            }
+
             _catalog = null;
             ApplyEnabled();
             return;
@@ -116,21 +279,155 @@ internal sealed class QueueForm : UserControl
         var planStamp = Stamp(planPath);
         if (!force && catalogStamp == _catalogStamp && planStamp == _planStamp)
             return;
+        var selectedIds = CaptureSelection();
         _catalogStamp = catalogStamp;
         _planStamp = planStamp;
         _catalog = CatalogStore.Read(catalogPath);
-        var selected = _actions.SelectedIndex;
-        _actions.Items.Clear();
-        if (_catalog != null)
+
+        try
         {
-            foreach (var entry in _catalog)
-                _actions.Items.Add(entry.Name + "  " + entry.Id);
-            if (selected >= 0 && selected < _actions.Items.Count)
-                _actions.SelectedIndex = selected;
+            _suppressEvents = true;
+            for (var i = 0; i < MaxLevels; i++)
+                ClearItems(_levels[i]);
+            if (_catalog != null)
+            {
+                foreach (var skill in _catalog)
+                    AddItem(_levels[0], skill);
+                RestoreSelection(selectedIds);
+            }
+        }
+        finally
+        {
+            _suppressEvents = false;
         }
 
+        ApplyCascade();
         ShowPlan(PlanStore.Read(planPath));
         ApplyEnabled();
+    }
+
+    private string[] CaptureSelection()
+    {
+        var ids = new string[MaxLevels];
+        for (var i = 0; i < MaxLevels; i++)
+            ids[i] = SelectedNode(i)?.Id ?? "";
+        return ids;
+    }
+
+    private void RestoreSelection(string[] ids)
+    {
+        for (var i = 0; i < MaxLevels; i++)
+        {
+            if (ids[i].Length == 0)
+                break;
+            var index = FindItemIndex(_levels[i], ids[i]);
+            if (index < 0)
+                break;
+            _levels[i].SelectedIndex = index;
+            if (i + 1 < MaxLevels && SelectedNode(i) is { IsLeaf: false })
+                PopulateNext(i);
+        }
+    }
+
+    private static int FindItemIndex(ComboBox box, string id)
+    {
+        var suffix = "  " + id;
+        for (var i = 0; i < box.Items.Count; i++)
+        {
+            if (((string)box.Items[i]!).EndsWith(suffix, StringComparison.Ordinal))
+                return i;
+        }
+
+        return -1;
+    }
+
+    private void OnLevelChanged(int level)
+    {
+        if (_suppressEvents)
+            return;
+        for (var i = level + 1; i < MaxLevels; i++)
+            ClearItems(_levels[i]);
+        if (SelectedNode(level) is { IsLeaf: false } && level + 1 < MaxLevels)
+            PopulateNext(level);
+        ApplyCascade();
+    }
+
+    private void PopulateNext(int level)
+    {
+        var node = SelectedNode(level);
+        if (node == null || node.IsLeaf || level + 1 >= MaxLevels)
+            return;
+        foreach (var child in node.Children)
+            AddItem(_levels[level + 1], child);
+    }
+
+    private static void AddItem(ComboBox box, CatalogNode node)
+    {
+        box.Items.Add(node.Name + "  " + node.Id);
+    }
+
+    private static void ClearItems(ComboBox box) => box.Items.Clear();
+
+    private bool HasSelection(int level)
+        => _levels[level].SelectedIndex >= 0 && _levels[level].SelectedIndex < _levels[level].Items.Count;
+
+    private CatalogNode? SelectedNode(int level)
+    {
+        if (_catalog == null || !HasSelection(0))
+            return null;
+        var node = _catalog[_levels[0].SelectedIndex];
+        for (var i = 1; i <= level; i++)
+        {
+            if (!HasSelection(i))
+                return null;
+            node = node.Children[_levels[i].SelectedIndex];
+        }
+
+        return node;
+    }
+
+    private CatalogNode? SelectedLeaf()
+    {
+        for (var i = MaxLevels - 1; i >= 0; i--)
+        {
+            if (!HasSelection(i))
+                continue;
+            var node = SelectedNode(i);
+            return node is { IsLeaf: true } ? node : null;
+        }
+
+        return null;
+    }
+
+    private void ApplyCascade()
+    {
+        var selections = new int[MaxLevels];
+        for (var i = 0; i < MaxLevels; i++)
+            selections[i] = HasSelection(i) ? _levels[i].SelectedIndex : -1;
+        var state = CascadeState.Compute(_catalog, selections);
+        var heightChanged = false;
+        for (var i = 0; i < MaxLevels; i++)
+        {
+            var visible = state.LevelVisible[i];
+            if (_levelLabels[i].Visible != visible)
+            {
+                _levelLabels[i].Visible = visible;
+                heightChanged = true;
+            }
+
+            if (_levels[i].Visible != visible)
+            {
+                _levels[i].Visible = visible;
+                heightChanged = true;
+            }
+
+            if (!visible && _levels[i].Items.Count > 0)
+                ClearItems(_levels[i]);
+        }
+
+        UpdateEndBox();
+        if (heightChanged)
+            HeightChanged?.Invoke(RequestedHeight);
     }
 
     private void ShowPlan(QueuePlan? plan)
@@ -158,34 +455,45 @@ internal sealed class QueueForm : UserControl
 
     private void ApplyEnabled()
     {
-        var plan = ReadPlan();
-        var canMove = false;
-        if (plan != null && _items.SelectedIndex >= 0)
-        {
-            var index = _items.SelectedIndex;
-            canMove = index > plan.Index && index < plan.Items.Count;
-        }
-
-        var state = QueueUiState.Create(_location, _catalog != null, _actions.SelectedIndex >= 0, canMove);
+        var state = QueueUiState.Create(_location, _catalog != null, SelectedLeaf() != null && EndConditionFilled(), false);
         _add.Enabled = state.AddEnabled;
-        var current = plan?.Index ?? -1;
-        var future = plan != null && _items.SelectedIndex > current;
-        _up.Enabled = state.MoveEnabled && future && _items.SelectedIndex - 1 > current;
-        _down.Enabled = state.MoveEnabled && future && plan != null && _items.SelectedIndex + 1 < plan.Items.Count;
-        _pause.Enabled = state.PauseEnabled;
-        _continue.Enabled = state.ContinueEnabled;
         if (!string.IsNullOrEmpty(state.Reason))
             _reason.Text = state.Reason;
         else if (_reason.Text is "找不到 Melvor2.exe" or "找到多份 Melvor2.exe" or "游戏还没报出动作")
             _reason.Text = "";
     }
 
+    private bool EndConditionFilled()
+    {
+        if (_skillIsInfinite == true)
+        {
+            if (_levelRadio.Checked)
+                return int.TryParse(_levelInput.Text.Trim(), out _);
+            if (_countRadio.Checked)
+                return int.TryParse(_countInput.Text.Trim(), out _);
+            return false;
+        }
+
+        if (_skillIsInfinite == false)
+        {
+            if (_consumeRadio.Checked)
+                return int.TryParse(_consumeInput.Text.Trim(), out _);
+            if (_reachRadio.Checked)
+                return int.TryParse(_reachInput.Text.Trim(), out _);
+            if (_exhaustRadio.Checked)
+                return true;
+            return false;
+        }
+
+        return false;
+    }
+
     private void AddSelected()
     {
         var plan = ReadPlan();
-        if (plan == null || _catalog == null || _actions.SelectedIndex < 0 || _location.ModDirectory == null)
+        var leaf = SelectedLeaf();
+        if (plan == null || _catalog == null || leaf == null || _location.ModDirectory == null)
             return;
-        var entry = _catalog[_actions.SelectedIndex];
         var stop = BuildStop();
         if (stop == null)
         {
@@ -193,7 +501,7 @@ internal sealed class QueueForm : UserControl
             return;
         }
 
-        var edited = PlanEditor.TryAdd(plan, _catalog, entry.Id, stop);
+        var edited = PlanEditor.TryAdd(plan, _catalog, leaf.Id, stop);
         if (!edited.Ok || edited.Plan == null)
         {
             _reason.Text = edited.Error ?? "不能添加";
@@ -206,52 +514,48 @@ internal sealed class QueueForm : UserControl
 
     private StopSpec? BuildStop()
     {
-        var kind = SelectedKind();
-        if (kind == StopKind.BankFull)
-            return new StopSpec { Kind = StopKind.BankFull };
-        if (kind == StopKind.Quantity)
+        var skillId = SelectedNode(0)?.Id ?? "";
+        if (_skillIsInfinite == true)
         {
-            if (!long.TryParse(_amount.Text.Trim(), out var amount) || string.IsNullOrWhiteSpace(_itemId.Text))
-                return null;
-            return new StopSpec { Kind = StopKind.Quantity, ItemOrCurrencyId = _itemId.Text.Trim(), Amount = amount };
-        }
+            if (_levelRadio.Checked)
+            {
+                if (!int.TryParse(_levelInput.Text.Trim(), out var level))
+                    return null;
+                return new StopSpec { Kind = StopKind.Level, SkillId = skillId, Level = level };
+            }
 
-        if (kind == StopKind.Level)
-        {
-            if (!int.TryParse(_amount.Text.Trim(), out var level) || string.IsNullOrWhiteSpace(_skillId.Text))
-                return null;
-            return new StopSpec { Kind = StopKind.Level, SkillId = _skillId.Text.Trim(), Level = level };
-        }
+            if (_countRadio.Checked)
+            {
+                if (!int.TryParse(_countInput.Text.Trim(), out var count))
+                    return null;
+                return new StopSpec { Kind = StopKind.CraftCount, Count = count };
+            }
 
-        if (!int.TryParse(_skillId.Text.Trim(), out var count))
             return null;
-        return new StopSpec { Kind = StopKind.CraftCount, Count = count };
-    }
-
-    private void MoveSelected(int delta)
-    {
-        var plan = ReadPlan();
-        if (plan == null || _location.ModDirectory == null)
-            return;
-        var edited = PlanEditor.TryMove(plan, _items.SelectedIndex, delta);
-        if (!edited.Ok || edited.Plan == null)
-        {
-            _reason.Text = edited.Error ?? "不能调整";
-            return;
         }
 
-        PlanStore.Write(Path.Combine(_location.ModDirectory, "plans.json"), edited.Plan);
-        Reload(true);
-    }
+        if (_skillIsInfinite == false)
+        {
+            if (_consumeRadio.Checked)
+            {
+                if (!int.TryParse(_consumeInput.Text.Trim(), out var count))
+                    return null;
+                return new StopSpec { Kind = StopKind.CraftCount, Count = count };
+            }
 
-    private void SetPaused(bool paused)
-    {
-        var plan = ReadPlan();
-        if (plan == null || _location.ModDirectory == null)
-            return;
-        var edited = paused ? PlanEditor.Pause(plan) : PlanEditor.Continue(plan);
-        PlanStore.Write(Path.Combine(_location.ModDirectory, "plans.json"), edited);
-        Reload(true);
+            if (_reachRadio.Checked)
+            {
+                if (!int.TryParse(_reachInput.Text.Trim(), out var level))
+                    return null;
+                return new StopSpec { Kind = StopKind.Level, SkillId = skillId, Level = level };
+            }
+
+            if (_exhaustRadio.Checked)
+                return new StopSpec { Kind = StopKind.Exhaust };
+            return null;
+        }
+
+        return null;
     }
 
     private QueuePlan? ReadPlan()

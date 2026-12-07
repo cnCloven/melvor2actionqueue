@@ -145,7 +145,7 @@ public sealed class StopMemberTests
     }
 
     [Fact]
-    public void FourKinds_AreHandedToExistingStops()
+    public void FiveKinds_AreHandedToExistingStops()
     {
         var calls = new List<string>();
         var hand = new GameStopHand
@@ -158,13 +158,21 @@ public sealed class StopMemberTests
         Assert.True(hand.TryHand(new StopSpec { Kind = StopKind.Level, SkillId = "s", Level = 2 }));
         Assert.True(hand.TryHand(new StopSpec { Kind = StopKind.CraftCount, Count = 3 }));
         Assert.True(hand.TryHand(new StopSpec { Kind = StopKind.BankFull }));
+        Assert.True(hand.TryHand(new StopSpec { Kind = StopKind.Exhaust }));
         Assert.Equal(new[]
         {
             "SetStopCondition:Quantity",
             "SetStopCondition:Level",
             "SetStopGoal:CraftCount",
             "StopActionOnBankFull:BankFull",
+            "SetStopCondition:Exhaust",
         }, calls);
+    }
+
+    [Fact]
+    public void Exhaust_SummaryIs耗尽()
+    {
+        Assert.Equal("耗尽", new StopSpec { Kind = StopKind.Exhaust }.Summary());
     }
 
     [Fact]
@@ -321,7 +329,7 @@ public sealed class QueueLoopTests
     [Fact]
     public void LevelQuantityAndBankFull_AlsoAdvance()
     {
-        foreach (var kind in new[] { StopKind.Quantity, StopKind.Level, StopKind.BankFull })
+        foreach (var kind in new[] { StopKind.Quantity, StopKind.Level, StopKind.BankFull, StopKind.Exhaust })
         {
             var loop = new QueueLoop(true);
             var plan = new QueuePlan
@@ -354,7 +362,11 @@ public sealed class PlanTests
             var location = GameInstalls.Locate(root.FullName, Array.Empty<string>());
             Assert.True(location.IsUnique);
             var mod = location.ModDirectory!;
-            var catalog = new[] { new CatalogEntry("oak", "橡木"), new CatalogEntry("tin", "锡") };
+            var catalog = new[]
+            {
+                new CatalogNode { Id = "woodcutting", Name = "伐木", Children = { CatalogNode.Leaf("oak", "橡木") } },
+                new CatalogNode { Id = "mining", Name = "采矿", Children = { CatalogNode.Leaf("tin", "锡") } },
+            };
             CatalogStore.Write(Path.Combine(mod, "catalog.json"), catalog);
             var plan = PlanStore.Read(Path.Combine(mod, "plans.json"))!;
             var first = PlanEditor.TryAdd(plan, catalog, "oak", new StopSpec { Kind = StopKind.CraftCount, Count = 2 });
@@ -384,8 +396,10 @@ public sealed class PlanTests
         var missing = PlanEditor.TryAdd(plan, null, "oak", new StopSpec { Kind = StopKind.BankFull });
         Assert.False(missing.Ok);
         Assert.Equal("游戏还没报出动作", missing.Error);
-        var catalog = new[] { new CatalogEntry("oak", "橡木") };
+        var catalog = new[] { new CatalogNode { Id = "woodcutting", Name = "伐木", Children = { CatalogNode.Leaf("oak", "橡木") } } };
         Assert.False(PlanEditor.TryAdd(plan, catalog, "tin", new StopSpec { Kind = StopKind.BankFull }).Ok);
+        Assert.True(PlanEditor.TryAdd(plan, catalog, "oak", new StopSpec { Kind = StopKind.Exhaust }).Ok);
+        Assert.False(PlanEditor.TryAdd(plan, catalog, "woodcutting", new StopSpec { Kind = StopKind.BankFull }).Ok);
         Assert.True(PlanEditor.TryAdd(plan, catalog, "oak", new StopSpec { Kind = StopKind.BankFull }).Ok);
     }
 
@@ -740,5 +754,144 @@ public sealed class FindGameTests
     public void NullLoop_ReturnsNull()
     {
         Assert.Null(LiveWorld.FindGameFrom(null));
+    }
+}
+
+public sealed class CatalogTreeTests
+{
+    static IReadOnlyList<CatalogNode> Tree() => new[]
+    {
+        new CatalogNode
+        {
+            Id = "fishing", Name = "钓鱼",
+            Children =
+            {
+                new CatalogNode
+                {
+                    Id = "shallows", Name = "浅滩",
+                    Children =
+                    {
+                        CatalogNode.Leaf("shallow-pools", "浅水潭"),
+                        CatalogNode.Leaf("calm-shallows", "平静浅滩"),
+                    },
+                },
+            },
+        },
+        new CatalogNode { Id = "woodcutting", Name = "伐木", Children = { CatalogNode.Leaf("normal-tree", "普通树") } },
+    };
+
+    [Fact]
+    public void WriteRead_RoundTripsTreeShape()
+    {
+        var root = Directory.CreateTempSubdirectory("melvor-catalog");
+        try
+        {
+            var path = Path.Combine(root.FullName, "catalog.json");
+            CatalogStore.Write(path, Tree());
+            var read = CatalogStore.Read(path);
+            Assert.NotNull(read);
+            Assert.Equal(2, read!.Count);
+            Assert.Equal("fishing", read[0].Id);
+            Assert.Equal("钓鱼", read[0].Name);
+            Assert.Single(read[0].Children);
+            Assert.Equal("shallows", read[0].Children[0].Id);
+            Assert.Equal(2, read[0].Children[0].Children.Count);
+            Assert.True(read[0].Children[0].Children[0].IsLeaf);
+            Assert.Equal("shallow-pools", read[0].Children[0].Children[0].Id);
+            Assert.Equal("浅水潭", read[0].Children[0].Children[0].Name);
+            Assert.Single(read[1].Children);
+            Assert.True(read[1].Children[0].IsLeaf);
+            Assert.Equal("normal-tree", read[1].Children[0].Id);
+        }
+        finally
+        {
+            root.Delete(true);
+        }
+    }
+
+    [Fact]
+    public void TryAdd_AcceptsNestedLeaf_RejectsGroupAndUnknown()
+    {
+        var plan = new QueuePlan();
+        var catalog = Tree();
+        var nested = PlanEditor.TryAdd(plan, catalog, "shallow-pools", new StopSpec { Kind = StopKind.BankFull });
+        Assert.True(nested.Ok);
+        Assert.Equal("shallow-pools", nested.Plan!.Items[0].ActionId);
+
+        var group = PlanEditor.TryAdd(plan, catalog, "shallows", new StopSpec { Kind = StopKind.BankFull });
+        Assert.False(group.Ok);
+        Assert.Equal("只能从名单里添加", group.Error);
+
+        var unknown = PlanEditor.TryAdd(plan, catalog, "missing", new StopSpec { Kind = StopKind.BankFull });
+        Assert.False(unknown.Ok);
+    }
+}
+
+public sealed class CascadeStateTests
+{
+    static IReadOnlyList<CatalogNode> Tree() => new[]
+    {
+        new CatalogNode
+        {
+            Id = "fishing", Name = "钓鱼",
+            Children =
+            {
+                new CatalogNode
+                {
+                    Id = "shallows", Name = "浅滩",
+                    Children =
+                    {
+                        CatalogNode.Leaf("shallow-pools", "浅水潭"),
+                        CatalogNode.Leaf("calm-shallows", "平静浅滩"),
+                    },
+                },
+            },
+        },
+        new CatalogNode { Id = "woodcutting", Name = "伐木", Children = { CatalogNode.Leaf("normal-tree", "普通树") } },
+    };
+
+    [Fact]
+    public void NoSkillSelected_NextLevelHasNoOptions()
+    {
+        var state = CascadeState.Compute(Tree(), new[] { -1, -1, -1, -1 });
+        Assert.True(state.LevelVisible[0]);
+        Assert.False(state.LevelVisible[1]);
+        Assert.False(state.AddEnabled);
+        Assert.Null(state.SelectedLeaf);
+    }
+
+    [Fact]
+    public void SkillSelected_NextLevelVisible_ButNoLeafYet()
+    {
+        var state = CascadeState.Compute(Tree(), new[] { 0, -1, -1, -1 });
+        Assert.True(state.LevelVisible[0]);
+        Assert.True(state.LevelVisible[1]);
+        Assert.False(state.AddEnabled);
+        Assert.Null(state.SelectedLeaf);
+    }
+
+    [Fact]
+    public void LeafSelected_AddEnabled()
+    {
+        var state = CascadeState.Compute(Tree(), new[] { 0, 0, 0, -1 });
+        Assert.True(state.AddEnabled);
+        Assert.Equal("shallow-pools", state.SelectedLeaf!.Id);
+    }
+
+    [Fact]
+    public void ShallowSkill_LeafAtSecondLevel_AddEnabled()
+    {
+        var state = CascadeState.Compute(Tree(), new[] { 1, 0, -1, -1 });
+        Assert.True(state.AddEnabled);
+        Assert.Equal("normal-tree", state.SelectedLeaf!.Id);
+        Assert.False(state.LevelVisible[2]);
+    }
+
+    [Fact]
+    public void GroupSelectedAtDeepLevel_AddDisabled()
+    {
+        var state = CascadeState.Compute(Tree(), new[] { 0, 0, -1, -1 });
+        Assert.False(state.AddEnabled);
+        Assert.Null(state.SelectedLeaf);
     }
 }

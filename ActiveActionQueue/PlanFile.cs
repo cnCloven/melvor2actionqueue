@@ -39,7 +39,16 @@ public sealed class QueuePlan
     }
 }
 
-public sealed record CatalogEntry(string Id, string Name);
+public sealed class CatalogNode
+{
+    public string Id { get; set; } = "";
+    public string Name { get; set; } = "";
+    public List<CatalogNode> Children { get; set; } = new();
+
+    public bool IsLeaf => Children.Count == 0;
+
+    public static CatalogNode Leaf(string id, string name) => new() { Id = id, Name = name };
+}
 
 public static class JsonPlan
 {
@@ -95,17 +104,17 @@ public static class CatalogStore
 {
     sealed class FileShape
     {
-        public List<CatalogEntry> Actions { get; set; } = new();
+        public List<CatalogNode> Skills { get; set; } = new();
     }
 
-    public static IReadOnlyList<CatalogEntry>? Read(string path)
+    public static IReadOnlyList<CatalogNode>? Read(string path)
     {
         if (!File.Exists(path))
             return null;
         try
         {
             var file = JsonSerializer.Deserialize<FileShape>(File.ReadAllText(path), JsonPlan.Options);
-            return file?.Actions ?? new List<CatalogEntry>();
+            return file?.Skills ?? new List<CatalogNode>();
         }
         catch (JsonException)
         {
@@ -113,9 +122,9 @@ public static class CatalogStore
         }
     }
 
-    public static void Write(string path, IReadOnlyList<CatalogEntry> actions)
+    public static void Write(string path, IReadOnlyList<CatalogNode> skills)
     {
-        var json = JsonSerializer.Serialize(new FileShape { Actions = actions.ToList() }, JsonPlan.Options);
+        var json = JsonSerializer.Serialize(new FileShape { Skills = skills.ToList() }, JsonPlan.Options);
         JsonPlan.WriteAtomic(path, json);
     }
 }
@@ -128,17 +137,30 @@ public sealed record EditResult(bool Ok, string? Error, QueuePlan? Plan)
 
 public static class PlanEditor
 {
-    public static EditResult TryAdd(QueuePlan disk, IReadOnlyList<CatalogEntry>? catalog, string actionId, StopSpec stop)
+    public static EditResult TryAdd(QueuePlan disk, IReadOnlyList<CatalogNode>? catalog, string actionId, StopSpec stop)
     {
         if (catalog == null)
             return EditResult.Fail("游戏还没报出动作");
-        if (catalog.All(entry => entry.Id != actionId))
+        if (!ContainsLeaf(catalog, actionId))
             return EditResult.Fail("只能从名单里添加");
         if (!KnownKind(stop.Kind))
             return EditResult.Fail("停止条件不认识");
         var next = disk.Copy();
         next.Items.Add(new PlanItem { ActionId = actionId, Stop = stop });
         return EditResult.Done(next);
+    }
+
+    static bool ContainsLeaf(IReadOnlyList<CatalogNode> nodes, string id)
+    {
+        foreach (var node in nodes)
+        {
+            if (node.IsLeaf && node.Id == id)
+                return true;
+            if (ContainsLeaf(node.Children, id))
+                return true;
+        }
+
+        return false;
     }
 
     public static EditResult TryMove(QueuePlan disk, int index, int delta)
@@ -167,5 +189,60 @@ public static class PlanEditor
     }
 
     static bool KnownKind(StopKind kind)
-        => kind is StopKind.Quantity or StopKind.Level or StopKind.CraftCount or StopKind.BankFull;
+        => kind is StopKind.Quantity or StopKind.Level or StopKind.CraftCount or StopKind.BankFull or StopKind.Exhaust;
+}
+
+public sealed class CascadeState
+{
+    public bool[] LevelVisible { get; }
+    public bool AddEnabled { get; }
+    public CatalogNode? SelectedLeaf { get; }
+
+    CascadeState(bool[] levelVisible, bool addEnabled, CatalogNode? selectedLeaf)
+    {
+        LevelVisible = levelVisible;
+        AddEnabled = addEnabled;
+        SelectedLeaf = selectedLeaf;
+    }
+
+    public static CascadeState Compute(IReadOnlyList<CatalogNode>? catalog, IReadOnlyList<int> selections)
+    {
+        var visible = new bool[selections.Count];
+        if (catalog == null || selections.Count == 0)
+            return new CascadeState(visible, false, null);
+        visible[0] = true;
+        CatalogNode? leaf = null;
+        for (var i = 0; i < selections.Count; i++)
+        {
+            var nodes = i == 0 ? catalog : SelectedChildren(catalog, selections, i - 1);
+            var index = selections[i];
+            if (nodes == null || index < 0 || index >= nodes.Count)
+                break;
+            var node = nodes[index];
+            if (node.IsLeaf)
+            {
+                leaf = node;
+                break;
+            }
+
+            if (i + 1 < selections.Count)
+                visible[i + 1] = true;
+        }
+
+        return new CascadeState(visible, leaf != null, leaf);
+    }
+
+    static IReadOnlyList<CatalogNode>? SelectedChildren(IReadOnlyList<CatalogNode> catalog, IReadOnlyList<int> selections, int upTo)
+    {
+        IReadOnlyList<CatalogNode> nodes = catalog;
+        for (var i = 0; i <= upTo; i++)
+        {
+            var index = selections[i];
+            if (index < 0 || index >= nodes.Count)
+                return null;
+            nodes = nodes[index].Children;
+        }
+
+        return nodes;
+    }
 }
