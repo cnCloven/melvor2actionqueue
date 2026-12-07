@@ -1,0 +1,11 @@
+Melvor2.exe | C:\SteamLibrary\steamapps\common\Melvor Idle 2\Melvor2.exe
+WINMM.dll | C:\SteamLibrary\steamapps\common\Melvor Idle 2\WINMM.dll
+winmm.dll | C:\Windows\System32\winmm.dll
+hostfxr.dll | C:\SteamLibrary\steamapps\common\Melvor Idle 2\data_GamesByMalcs.Melvor2_windows_x86_64\hostfxr.dll
+hostpolicy.dll | C:\SteamLibrary\steamapps\common\Melvor Idle 2\data_GamesByMalcs.Melvor2_windows_x86_64\hostpolicy.dll
+coreclr.dll | C:\SteamLibrary\steamapps\common\Melvor Idle 2\data_GamesByMalcs.Melvor2_windows_x86_64\coreclr.dll
+System.Private.CoreLib.dll | C:\SteamLibrary\steamapps\common\Melvor Idle 2\data_GamesByMalcs.Melvor2_windows_x86_64\System.Private.CoreLib.dll
+clrjit.dll | C:\SteamLibrary\steamapps\common\Melvor Idle 2\data_GamesByMalcs.Melvor2_windows_x86_64\clrjit.dll
+GamesByMalcs.Melvor2.dll | C:\SteamLibrary\steamapps\common\Melvor Idle 2\data_GamesByMalcs.Melvor2_windows_x86_64\GamesByMalcs.Melvor2.dll
+GodotSharp.dll | C:\SteamLibrary\steamapps\common\Melvor Idle 2\data_GamesByMalcs.Melvor2_windows_x86_64\GodotSharp.dll
+System.Private.Uri.dll | C:\SteamLibrary\steamapps\common\Melvor Idle 2\data_GamesByMalcs.Melvor2_windows_x86_64\System.Private.Uri.dll

@@ -1,0 +1,143 @@
+# Spec Delta
+
+## Purpose
+
+人在启动器里排主动作。存档加载后，当前一件因游戏自己的停止条件结束时，插件用游戏原来的开始路径接下一件。计划不进存档，人也不手改 JSON。
+
+## ADDED Requirements
+
+### Requirement: 在启动器里排主动作
+
+人 SHALL 能在启动器 `MelvorLauncher` 里添加主动作、调整顺序、暂停和继续。启动器 SHALL 把这份计划写成游戏 exe 旁、给 `mods\` 用的计划文件。该文件 SHALL NOT 位于 `saves\`。人 SHALL NOT 需要手改 JSON。
+
+#### Scenario: 在窗口里排两件
+
+- **WHEN** 人在启动器窗口里为主动作排上两件
+- **THEN** 计划出现在游戏 exe 旁、给 `mods\` 用的计划文件里，不在 `saves\`，且人不需要打开或修改 JSON
+
+### Requirement: 没有目录文件时不能添加
+
+添加用的名单 SHALL 来自插件写出的目录文件。目录文件还不存在时，添加 SHALL 不可用。
+
+#### Scenario: 目录文件还没有
+
+- **WHEN** 插件还没有写出目录文件，人打开启动器的主动作队列
+- **THEN** 添加不可用，人不能往队列里加一件
+
+#### Scenario: 目录文件已经写出
+
+- **WHEN** 插件已经写出目录文件
+- **THEN** 人只能从这份名单里添加主动作
+
+### Requirement: 只在存档已加载之后驱动
+
+插件 SHALL 只在存档已加载之后驱动队列。存档还没加载时，插件 SHALL NOT 开始或停止主动作。
+
+#### Scenario: 还停在主菜单
+
+- **WHEN** 人从 Steam 进入主菜单，但还没有加载存档
+- **THEN** 队列不开始主动作，也不停止主动作
+
+### Requirement: 停止条件达成后接下一件
+
+当前主动作因游戏自己的停止条件结束、队列未暂停、且还有下一件时，插件 SHALL 用游戏原来的开始路径开始下一件。停止条件 SHALL 只认游戏已经有的四种：物品或货币数量、等级、制作次数、银行满。
+
+#### Scenario: 第一件达到制作次数
+
+- **WHEN** 队列里有两件主动作，第一件的停止条件是游戏自己的制作次数，并且该次数已经达到
+- **THEN** 第二件经游戏原来的开始路径开始
+
+#### Scenario: 数量、等级或银行满同样接下一件
+
+- **WHEN** 当前主动作因物品或货币数量、等级、或银行满这三种已有停止条件之一结束，且队列未暂停、还有下一件
+- **THEN** 下一件经游戏原来的开始路径开始
+
+### Requirement: 最后一件结束不再开新的
+
+队列里最后一件因停止条件结束时，插件 SHALL NOT 再开始新的主动作。
+
+#### Scenario: 只排一件并结束
+
+- **WHEN** 队列里只有一件主动作，并且它因停止条件结束
+- **THEN** 没有新的主动作开始
+
+### Requirement: 手动停止只暂停队列
+
+人在游戏里手动停止当前主动作时，插件 SHALL 暂停这条队列，SHALL NOT 把这次停止当成做完，也 SHALL NOT 开始下一件。
+
+#### Scenario: 游戏里手动停止
+
+- **WHEN** 队列里还有下一件，人在游戏里手动停止当前主动作
+- **THEN** 下一件不开始，且这条队列处于暂停
+
+### Requirement: 分不清停止原因就暂停
+
+插件分不清这次停止是不是停止条件达成时，SHALL 暂停这条队列，SHALL NOT 把这次停止当成做完，也 SHALL NOT 开始下一件。
+
+#### Scenario: 停止原因不清楚
+
+- **WHEN** 当前主动作停了，但插件分不清是停止条件达成还是别的原因
+- **THEN** 队列暂停，且下一件不开始
+
+### Requirement: 暂停不跳到下一件
+
+人在启动器里暂停时，插件 SHALL NOT 把当前主动作当成做完，也 SHALL NOT 开始下一件。人继续时，插件 SHALL 接着当前这一件，SHALL NOT 跳过它去开下一件。
+
+#### Scenario: 暂停后再继续
+
+- **WHEN** 当前件还没因停止条件结束，人在启动器里暂停，然后再继续
+- **THEN** 下一件没有被当成当前件开始
+
+### Requirement: 计划不进存档
+
+计划 SHALL NOT 写入 `saves\`，也 SHALL NOT 从 `saves\` 读取。存档里 SHALL NOT 出现计划条目。
+
+#### Scenario: 存档里搜不到计划
+
+- **WHEN** 人已在启动器里排好主动作，并且游戏按该计划跑过
+- **THEN** 在 `saves\` 里搜不到这些计划条目
+
+### Requirement: 游戏没在跑时队列不往下走
+
+游戏进程不在时，队列 SHALL NOT 往下走，也 SHALL NOT 把未开始的件标成已开始。
+
+#### Scenario: 游戏已经退出
+
+- **WHEN** 队列里还有未开始的件，游戏进程已经退出
+- **THEN** 这些未开始的件仍是未开始
+
+### Requirement: 开始成员不唯一就不调用
+
+用来开始主动作的成员，SHALL 先从 `GamesByMalcs.Melvor2.dll` 的元数据确认恰好一个，才允许调用。确认结果是零个或不止一个时，插件 SHALL 写明这个结果并停止驱动，SHALL NOT 挑选一个去调用，也 SHALL NOT 开始下一件。
+
+#### Scenario: 元数据里不是恰好一个
+
+- **WHEN** 存档已加载，但对开始成员的元数据确认结果不是恰好一个
+- **THEN** 日志写明这个结果，队列停止驱动，且没有主动作被这个队列开始
+
+### Requirement: 主动作这段不碰农耕、畜牧和售卖
+
+主动作这段 SHALL NOT 调用农耕或畜牧的开始、停止，也 SHALL NOT 调用 `SellItem`。
+
+#### Scenario: 主动作队列正在往下接
+
+- **WHEN** 主动作队列正在按停止条件接下一件
+- **THEN** 这次调度没有调用农耕或畜牧的开始、停止，也没有调用 `SellItem`
+
+### Requirement: 不改游戏文件，也不改启动器已有的打开和监视
+
+本变更 SHALL NOT 修改 `Melvor2.exe`、`GamesByMalcs.Melvor2.dll`、`OpenGame` 和 `WatchGame`。进进程 SHALL 只用已经做好的自己的加载器，SHALL NOT 使用 `winmm` 注入。
+
+#### Scenario: 队列 mod 已放进 mods
+
+- **WHEN** 队列 mod 已由自己的加载器从 `mods\` 载入，人从 Steam 进过主菜单
+- **THEN** `Melvor2.exe` 和 `GamesByMalcs.Melvor2.dll` 的哈希与放入前相同，且没有靠 `winmm` 注入
+
+### Requirement: 启动器发布留在本地
+
+启动器发布 SHALL 仍进入本地 `release\`。`release\`、加载器产物和 `reference` 里的第三方 dll SHALL NOT 被提交或推送。
+
+#### Scenario: 启动器已经重新打包
+
+- **WHEN** 带队列窗口的启动器已经在本机发布
+- **THEN** 发布结果在本地 `release\`，且 `git status` 不出现 `release\`、加载器产物和 `reference` 里的第三方 dll
