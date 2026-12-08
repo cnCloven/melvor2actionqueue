@@ -64,10 +64,12 @@ public static class GameInstalls
 
 public sealed record QueueUiState(bool AddEnabled, bool MoveEnabled, bool PauseEnabled, bool ContinueEnabled, string Reason)
 {
-    public static QueueUiState Create(GameLocation location, bool catalogExists, bool hasSelection, bool canMove)
+    public static QueueUiState Create(GameLocation location, bool catalogExists, bool hasSelection, bool canMove, bool loaderPresent = true)
     {
         if (!location.IsUnique)
             return new QueueUiState(false, false, false, false, location.Reason ?? "找不到 Melvor2.exe");
+        if (!loaderPresent)
+            return new QueueUiState(false, false, true, true, LoaderInstall.MissingReason);
         var reason = catalogExists ? "" : "游戏还没报出动作";
         return new QueueUiState(catalogExists && hasSelection, canMove, true, true, reason);
     }

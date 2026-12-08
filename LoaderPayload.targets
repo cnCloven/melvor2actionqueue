@@ -1,0 +1,32 @@
+<Project>
+  <!-- BaseIntermediateOutputPath（obj\）在 SDK props 里就有。IntermediateOutputPath 要到 targets 才赋值，这里不能用。 -->
+  <PropertyGroup>
+    <MelvorLoaderPayload Condition="'$(MelvorLoaderPayload)' == ''">$(MSBuildThisFileDirectory)..\melvor2mods\release\MelvorLoader</MelvorLoaderPayload>
+    <LoaderPayloadZip>$(BaseIntermediateOutputPath)loaderpayload.zip</LoaderPayloadZip>
+  </PropertyGroup>
+
+  <!-- PrepareResources 的依赖会先读 EmbeddedResource，所以必须赶在 PrepareResourceNames 之前放进去。 -->
+  <PropertyGroup>
+    <PrepareResourcesDependsOn>EmbedMelvorLoader;$(PrepareResourcesDependsOn)</PrepareResourcesDependsOn>
+  </PropertyGroup>
+
+  <Target Name="ZipMelvorLoader"
+          Inputs="$(MelvorLoaderPayload)\data_MelvorLoader_windows_x86_64\MelvorLoader.dll;$(MelvorLoaderPayload)\override.cfg"
+          Outputs="$(LoaderPayloadZip)">
+    <Error Condition="!Exists('$(MelvorLoaderPayload)\data_MelvorLoader_windows_x86_64\MelvorLoader.dll')"
+           Text="找不到加载器：$(MelvorLoaderPayload)\data_MelvorLoader_windows_x86_64\MelvorLoader.dll。先在 melvor2mods 发布 MelvorLoader。" />
+    <Error Condition="!Exists('$(MelvorLoaderPayload)\override.cfg')"
+           Text="找不到加载器的 override.cfg：$(MelvorLoaderPayload)\override.cfg" />
+    <MakeDir Directories="$(BaseIntermediateOutputPath)" />
+    <Delete Files="$(LoaderPayloadZip)" Condition="Exists('$(LoaderPayloadZip)')" />
+    <Exec Command="python &quot;$(MSBuildThisFileDirectory)tools\zip-loader.py&quot; &quot;$(LoaderPayloadZip)&quot; &quot;$(MelvorLoaderPayload)&quot;" />
+  </Target>
+
+  <Target Name="EmbedMelvorLoader" DependsOnTargets="ZipMelvorLoader">
+    <ItemGroup>
+      <EmbeddedResource Include="$(LoaderPayloadZip)">
+        <LogicalName>loaderpayload.zip</LogicalName>
+      </EmbeddedResource>
+    </ItemGroup>
+  </Target>
+</Project>

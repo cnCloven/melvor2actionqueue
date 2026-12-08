@@ -11,6 +11,7 @@ internal static class LayoutCheck
         {
             var exe = Path.Combine(root.FullName, "Melvor2.exe");
             File.WriteAllBytes(exe, Array.Empty<byte>());
+            PlaceLoader(root.FullName);
             var mod = Path.Combine(root.FullName, "mods", "ActiveActionQueue");
             Directory.CreateDirectory(mod);
             CatalogStore.Write(Path.Combine(mod, "catalog.json"), new[]
@@ -20,6 +21,20 @@ internal static class LayoutCheck
                     Id = "MelvorBase:Woodcutting",
                     Name = "伐木",
                     Children = { CatalogNode.Leaf("oak", "普通树") },
+                },
+                new CatalogNode
+                {
+                    Id = "MelvorBase:Cooking",
+                    Name = "烹饪",
+                    Children =
+                    {
+                        new CatalogNode
+                        {
+                            Id = "basic-food",
+                            Name = "基础食物",
+                            Children = { CatalogNode.Leaf("minnow", "月光米诺鱼") },
+                        },
+                    },
                 },
             });
 
@@ -85,6 +100,7 @@ internal static class LayoutCheck
             {
                 var bareExe = Path.Combine(bareRoot.FullName, "Melvor2.exe");
                 File.WriteAllBytes(bareExe, Array.Empty<byte>());
+                PlaceLoader(bareRoot.FullName);
                 var bareQueue = new QueueForm(new GameLocation(bareExe, null)) { Dock = DockStyle.Fill };
                 using var bareForm = new Form
                 {
@@ -117,13 +133,14 @@ internal static class LayoutCheck
             var levelBounds = ScreenBounds(level);
             var countBounds = ScreenBounds(count);
             var foreverBounds = ScreenBounds(forever);
-            if (Math.Abs(levelBounds.Top - countBounds.Top) > 4 || Math.Abs(levelBounds.Top - foreverBounds.Top) > 4)
-                return Fail("结束条件不在同一行");
-            if (All(form).OfType<TextBox>().Any(box =>
-                {
-                    var bounds = ScreenBounds(box);
-                    return bounds.Left >= foreverBounds.Right - 2 && Math.Abs(bounds.Top - foreverBounds.Top) < 8;
-                }))
+            if (countBounds.Top < levelBounds.Bottom - 2 || foreverBounds.Top < countBounds.Bottom - 2)
+                return Fail("结束条件没有纵向排列 " + levelBounds + " " + countBounds + " " + foreverBounds);
+            if (Math.Abs(levelBounds.Left - countBounds.Left) > 6 || Math.Abs(levelBounds.Left - foreverBounds.Left) > 6)
+                return Fail("结束条件没有左对齐");
+            var boxes = All(form).OfType<TextBox>().Select(ScreenBounds).ToList();
+            if (!boxes.Any(box => Beside(levelBounds, box)) || !boxes.Any(box => Beside(countBounds, box)))
+                return Fail("等级或次数右侧没有输入框");
+            if (boxes.Any(box => Beside(foreverBounds, box)))
                 return Fail("无限旁边不该有输入框");
 
             var addBounds = ScreenBounds(add);
@@ -140,6 +157,29 @@ internal static class LayoutCheck
             var hiddenLevel = All(form).FirstOrDefault(control => control.Text == "子级2");
             if (hiddenLevel is { Visible: true, Height: > 0 })
                 return Fail("没展开的子级仍占高度");
+
+            for (var i = 0; i < skill.Items.Count; i++)
+            {
+                if (skill.Items[i]?.ToString()?.Contains("烹饪", StringComparison.Ordinal) == true)
+                    skill.SelectedIndex = i;
+            }
+
+            Application.DoEvents();
+            var consume = All(form).First(control => control.Visible && control.Text == "消耗次数");
+            var reach = All(form).First(control => control.Visible && control.Text == "到达等级");
+            var exhaust = All(form).First(control => control.Visible && control.Text == "耗尽");
+            var consumeBounds = ScreenBounds(consume);
+            var reachBounds = ScreenBounds(reach);
+            var exhaustBounds = ScreenBounds(exhaust);
+            if (reachBounds.Top < consumeBounds.Bottom - 2 || exhaustBounds.Top < reachBounds.Bottom - 2)
+                return Fail("耗材结束条件没有纵向排列 " + consumeBounds + " " + reachBounds + " " + exhaustBounds);
+            if (!client.Contains(consumeBounds) || !client.Contains(reachBounds) || !client.Contains(exhaustBounds))
+                return Fail("耗尽超出窗口 " + exhaustBounds + " client " + client);
+            boxes = All(form).OfType<TextBox>().Where(box => box.Visible).Select(ScreenBounds).ToList();
+            if (!boxes.Any(box => Beside(consumeBounds, box)) || !boxes.Any(box => Beside(reachBounds, box)))
+                return Fail("消耗次数或到达等级右侧没有输入框");
+            if (boxes.Any(box => Beside(exhaustBounds, box)))
+                return Fail("耗尽旁边不该有输入框");
 
             var status = All(form).FirstOrDefault(control => control.Text == "启动器已运行");
             if (status == null)
@@ -247,10 +287,18 @@ internal static class LayoutCheck
         return max - min < 40 && max < 200;
     }
 
+    static void PlaceLoader(string gameDir)
+    {
+        Directory.CreateDirectory(Path.Combine(gameDir, LoaderInstall.FolderName));
+        File.WriteAllBytes(Path.Combine(gameDir, LoaderInstall.FolderName, LoaderInstall.DllName), Array.Empty<byte>());
+        File.WriteAllText(Path.Combine(gameDir, LoaderInstall.OverrideName), "loader");
+    }
+
     static Form OpenQueue(DirectoryInfo root, StopKind kind, Point location, int pausedAt = -1, int items = 1)
     {
         var exe = Path.Combine(root.FullName, "Melvor2.exe");
         File.WriteAllBytes(exe, Array.Empty<byte>());
+        PlaceLoader(root.FullName);
         var mod = Path.Combine(root.FullName, "mods", "ActiveActionQueue");
         Directory.CreateDirectory(mod);
         CatalogStore.Write(Path.Combine(mod, "catalog.json"), new[]
@@ -292,6 +340,9 @@ internal static class LayoutCheck
         Console.Error.WriteLine(message);
         return 1;
     }
+
+    static bool Beside(Rectangle label, Rectangle box) =>
+        box.Left >= label.Right - 2 && Math.Abs(box.Top - label.Top) < 8;
 
     static Rectangle ScreenBounds(Control control)
     {

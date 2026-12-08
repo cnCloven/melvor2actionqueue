@@ -10,6 +10,7 @@
     <SelfContained>true</SelfContained>
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>
     <InvariantGlobalization>true</InvariantGlobalization>
+    <EmbedMelvorLoader>true</EmbedMelvorLoader>
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="..\SteamLibraries.cs" Link="SteamLibraries.cs" />

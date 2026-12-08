@@ -59,8 +59,8 @@ internal sealed class QueueForm : UserControl
     private string _detail = "";
     private readonly TableLayoutPanel _editor;
     private readonly TableLayoutPanel _endBox;
-    private readonly FlowLayoutPanel _infiniteGroup;
-    private readonly FlowLayoutPanel _materialGroup;
+    private readonly TableLayoutPanel _infiniteGroup;
+    private readonly TableLayoutPanel _materialGroup;
     private readonly System.Windows.Forms.Timer _refresh = new() { Interval = 1000 };
     [Browsable(false)]
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
@@ -146,13 +146,13 @@ internal sealed class QueueForm : UserControl
 
         var endLabel = new Label { TextAlign = ContentAlignment.MiddleLeft, Text = "结束条件", Dock = DockStyle.Fill };
 
-        _infiniteGroup = BuildOptionRow((_levelRadio, _levelInput), (_countRadio, _countInput), (_foreverRadio, null));
-        _materialGroup = BuildOptionRow((_consumeRadio, _consumeInput), (_reachRadio, _reachInput), (_exhaustRadio, null));
+        _infiniteGroup = BuildOptionColumn((_levelRadio, _levelInput), (_countRadio, _countInput), (_foreverRadio, null));
+        _materialGroup = BuildOptionColumn((_consumeRadio, _consumeInput), (_reachRadio, _reachInput), (_exhaustRadio, null));
 
         _endBox = new TableLayoutPanel { Dock = DockStyle.Top, ColumnCount = 1, RowCount = 3, AutoSize = true };
         _endBox.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         _endBox.RowStyles.Add(new RowStyle(SizeType.Absolute, RowHeight));
-        _endBox.RowStyles.Add(new RowStyle(SizeType.Absolute, RowHeight));
+        _endBox.RowStyles.Add(new RowStyle(SizeType.Absolute, RowHeight * 3));
         _endBox.RowStyles.Add(new RowStyle(SizeType.Absolute, RowHeight));
         _endBox.Controls.Add(endLabel, 0, 0);
         _infiniteGroup.Dock = DockStyle.Fill;
@@ -313,30 +313,46 @@ internal sealed class QueueForm : UserControl
         table.Controls.Add(editor, 1, row);
     }
 
-    private static FlowLayoutPanel BuildOptionRow(params (RadioButton Radio, TextBox? Input)[] options)
+    private static TableLayoutPanel BuildOptionColumn(params (RadioButton Radio, TextBox? Input)[] options)
     {
-        var row = new FlowLayoutPanel
+        var column = new TableLayoutPanel
         {
-            FlowDirection = FlowDirection.LeftToRight,
-            WrapContents = false,
+            ColumnCount = 1,
+            RowCount = options.Length,
+            GrowStyle = TableLayoutPanelGrowStyle.FixedSize,
             Margin = new Padding(0),
             Padding = new Padding(0),
         };
-        foreach (var (radio, input) in options)
+        column.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        for (var i = 0; i < options.Length; i++)
         {
+            var (radio, input) = options[i];
+            column.RowStyles.Add(new RowStyle(SizeType.Absolute, RowHeight));
+            var line = new FlowLayoutPanel
+            {
+                FlowDirection = FlowDirection.LeftToRight,
+                WrapContents = false,
+                Dock = DockStyle.Fill,
+                Margin = new Padding(0),
+                Padding = new Padding(0),
+                BackColor = Ink,
+            };
             radio.AutoSize = true;
             radio.Margin = new Padding(0, 2, 4, 0);
             radio.ForeColor = InkText;
             radio.BackColor = Ink;
-            row.Controls.Add(radio);
-            if (input == null)
-                continue;
-            input.Width = 52;
-            input.Margin = new Padding(0, 0, 8, 0);
-            row.Controls.Add(input);
+            line.Controls.Add(radio);
+            if (input != null)
+            {
+                input.Width = 52;
+                input.Margin = new Padding(0);
+                line.Controls.Add(input);
+            }
+
+            column.Controls.Add(line, 0, i);
         }
 
-        return row;
+        return column;
     }
 
     private bool IsSkillSelected() => SelectedNode(0) != null;
@@ -772,12 +788,14 @@ internal sealed class QueueForm : UserControl
 
     private void ApplyEnabled()
     {
-        var state = QueueUiState.Create(_location, _catalog != null, SelectedLeaf() != null && EndConditionFilled(), false);
+        var gameDir = _location.ExePath == null ? null : Path.GetDirectoryName(_location.ExePath);
+        var loaderReady = gameDir != null && LoaderInstall.IsReady(gameDir);
+        var state = QueueUiState.Create(_location, _catalog != null, SelectedLeaf() != null && EndConditionFilled(), false, loaderReady);
         _add.Enabled = state.AddEnabled;
-        _loadBlueprint.Enabled = _catalog != null;
+        _loadBlueprint.Enabled = _catalog != null && loaderReady;
         if (!string.IsNullOrEmpty(state.Reason))
             SetDetail(state.Reason);
-        else if (_detail is "找不到 Melvor2.exe" or "找到多份 Melvor2.exe" or "游戏还没报出动作")
+        else if (_detail is "找不到 Melvor2.exe" or "找到多份 Melvor2.exe" or "游戏还没报出动作" or LoaderInstall.MissingReason)
             SetDetail("");
     }
 

@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Reflection;
+using ActiveActionQueue;
 using MelvorLauncher;
 
 namespace MelvorQueueInstall;
@@ -46,13 +47,48 @@ internal static class Program
         var cleaned = CleanupLogs(modsRoot);
         var disabled = DisableBrokenArtifact(modsRoot);
 
-        var loaderOk = File.Exists(Path.Combine(gameDir, "data_MelvorLoader_windows_x86_64", "MelvorLoader.dll"));
-        if (!loaderOk)
-            Console.WriteLine("警告：没找到 MelvorLoader（data_MelvorLoader_windows_x86_64），mod 不会被加载");
+        if (!EnsureLoader(gameDir))
+            return 1;
 
         Console.WriteLine();
         Console.WriteLine($"完成：安装/更新 {installed}/{ModNames.Length} 个 mod，清理日志 {cleaned} 个，禁用坏文件 {disabled} 个");
         return 0;
+    }
+
+    static bool EnsureLoader(string gameDir)
+    {
+        if (LoaderInstall.IsReady(gameDir))
+        {
+            Console.WriteLine("加载器已在");
+            return true;
+        }
+
+        var temp = Path.Combine(Path.GetTempPath(), "MelvorQueueInstall-loader");
+        try
+        {
+            if (Directory.Exists(temp))
+                Directory.Delete(temp, true);
+            if (!LoaderInstall.Extract(Assembly.GetExecutingAssembly(), temp))
+            {
+                Console.WriteLine("错误：这个安装包里没有加载器");
+                return false;
+            }
+
+            var result = LoaderInstall.CopyFrom(gameDir, temp);
+            if (!result.Ok)
+            {
+                Console.WriteLine("错误：安装加载器失败 " + result.Error);
+                return false;
+            }
+
+            Console.WriteLine("已安装加载器");
+            return true;
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine("错误：安装加载器失败 " + ex.GetType().Name + " " + ex.Message);
+            return false;
+        }
     }
 
     static bool InstallMod(string modsRoot, string name)

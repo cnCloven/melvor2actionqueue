@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Reflection;
 using System.Runtime.InteropServices;
+using ActiveActionQueue;
 
 namespace MelvorLauncher;
 
@@ -64,10 +65,15 @@ internal sealed class MainForm : Form
         _processName = Path.GetFileNameWithoutExtension(executables[0]);
         _gameDir = Path.GetDirectoryName(executables[0]);
         var stuckShell = DropStaleShells();
+        var hadLoader = LoaderInstall.IsReady(_gameDir!);
         if (FindRunningGame() != null)
         {
-            _queue.StatusText = "游戏已在运行";
-            InstallMod(_gameDir!);
+            if (!InstallMod(_gameDir!))
+                _queue.StatusText = LoaderInstall.IsReady(_gameDir!) ? "安装队列 mod 失败" : LoaderInstall.MissingReason;
+            else if (!hadLoader)
+                _queue.StatusText = "加载器刚装上，关掉游戏再从启动器打开";
+            else
+                _queue.StatusText = "游戏已在运行";
             RunLog.MirrorMod(_gameDir);
             _watch.Start();
             return;
@@ -81,7 +87,14 @@ internal sealed class MainForm : Form
         }
 
         if (!InstallMod(_gameDir!))
-            _queue.StatusText = "安装队列 mod 失败，仍尝试启动游戏…";
+        {
+            _queue.StatusText = LoaderInstall.IsReady(_gameDir!)
+                ? "安装队列 mod 失败，仍尝试启动游戏…"
+                : LoaderInstall.MissingReason;
+            if (!LoaderInstall.IsReady(_gameDir!))
+                return;
+        }
+
         OpenGame(executables[0], SteamLibraries.AppIdForExecutable(executables[0]));
     }
 
@@ -111,9 +124,10 @@ internal sealed class MainForm : Form
 
     private static bool InstallMod(string gameDir)
     {
+        if (!EnsureLoader(gameDir))
+            return false;
+
         var target = Path.Combine(gameDir, "mods", "ActiveActionQueue");
-        var loader = Path.Combine(gameDir, "data_MelvorLoader_windows_x86_64", "MelvorLoader.dll");
-        RunLog.Line("游戏目录 " + gameDir + " 加载器 " + (File.Exists(loader) ? "在" : "不在"));
         try
         {
             Directory.CreateDirectory(target);
@@ -140,6 +154,42 @@ internal sealed class MainForm : Form
         catch (Exception ex)
         {
             RunLog.Line("安装模组失败 " + ex.GetType().Name + " " + ex.Message);
+            return false;
+        }
+    }
+
+    private static bool EnsureLoader(string gameDir)
+    {
+        if (LoaderInstall.IsReady(gameDir))
+        {
+            RunLog.Line("游戏目录 " + gameDir + " 加载器 在");
+            return true;
+        }
+
+        var temp = Path.Combine(Path.GetTempPath(), "MelvorQueueLauncher-loader");
+        try
+        {
+            if (Directory.Exists(temp))
+                Directory.Delete(temp, true);
+            if (!LoaderInstall.Extract(Assembly.GetExecutingAssembly(), temp))
+            {
+                RunLog.Line("启动器里没有加载器");
+                return false;
+            }
+
+            var result = LoaderInstall.CopyFrom(gameDir, temp);
+            if (!result.Ok)
+            {
+                RunLog.Line("安装加载器失败 " + result.Error);
+                return false;
+            }
+
+            RunLog.Line("游戏目录 " + gameDir + " 加载器 已装上");
+            return true;
+        }
+        catch (Exception ex)
+        {
+            RunLog.Line("安装加载器失败 " + ex.GetType().Name + " " + ex.Message);
             return false;
         }
     }
