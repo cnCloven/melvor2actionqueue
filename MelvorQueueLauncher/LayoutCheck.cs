@@ -28,13 +28,15 @@ internal static class LayoutCheck
             using var form = new Form
             {
                 Text = "layout-check",
-                ClientSize = new Size(760, queue.RequestedHeight),
+                ClientSize = new Size(760, 560),
                 StartPosition = FormStartPosition.Manual,
                 Location = new Point(-2000, -2000),
             };
             form.Controls.Add(queue);
             form.Show();
+            queue.StatusText = "启动器已运行";
             Application.DoEvents();
+            var heightBefore = form.ClientSize.Height;
 
             var skill = All(form).OfType<ComboBox>().First();
             for (var i = 0; i < skill.Items.Count; i++)
@@ -86,16 +88,26 @@ internal static class LayoutCheck
                 var bareQueue = new QueueForm(new GameLocation(bareExe, null)) { Dock = DockStyle.Fill };
                 using var bareForm = new Form
                 {
-                    ClientSize = new Size(760, bareQueue.RequestedHeight),
+                    ClientSize = new Size(760, 560),
                     StartPosition = FormStartPosition.Manual,
                     Location = new Point(-2400, -2000),
                 };
                 bareForm.Controls.Add(bareQueue);
                 bareForm.Show();
+                bareQueue.StatusText = "启动器已运行";
                 Application.DoEvents();
                 var bareLoad = All(bareForm).First(control => control.Text == "载入蓝图");
                 if (bareLoad.Enabled)
                     return Fail("没有目录时载入蓝图仍可点");
+                if (All(bareForm).Any(control => control.Text == "启动器已运行"))
+                    return Fail("有原因时仍显示启动器状态");
+                var bareClient = bareForm.RectangleToScreen(bareForm.ClientRectangle);
+                var bareReason = All(bareForm).First(control => control.Text == "游戏还没报出动作");
+                var bareReasonBounds = ScreenBounds(bareReason);
+                if (bareReasonBounds.Top <= bareClient.Top + 16)
+                    return Fail("原因仍在第一行");
+                if (bareReasonBounds.Bottom < bareClient.Bottom - 4)
+                    return Fail("原因没贴底 " + bareReasonBounds + " client " + bareClient);
             }
             finally
             {
@@ -117,6 +129,97 @@ internal static class LayoutCheck
             var addBounds = ScreenBounds(add);
             if (!client.Contains(addBounds))
                 return Fail("添加超出窗口 " + addBounds + " client " + client);
+            var grid = All(form).OfType<DataGridView>().First();
+            var gridBounds = ScreenBounds(grid);
+            if (addBounds.Left < gridBounds.Right - 2 || addBounds.Top >= gridBounds.Bottom)
+                return Fail("添加不在表格右侧 " + addBounds + " grid " + gridBounds);
+            if (!client.Contains(foreverBounds))
+                return Fail("无限超出窗口 " + foreverBounds + " client " + client);
+            if (form.ClientSize.Height != heightBefore)
+                return Fail("展开子级后窗口变高");
+            var hiddenLevel = All(form).FirstOrDefault(control => control.Text == "子级2");
+            if (hiddenLevel is { Visible: true, Height: > 0 })
+                return Fail("没展开的子级仍占高度");
+
+            var status = All(form).FirstOrDefault(control => control.Text == "启动器已运行");
+            if (status == null)
+                return Fail("状态文字不见了");
+            var statusBounds = ScreenBounds(status);
+            if (statusBounds.Top <= client.Top + 16)
+                return Fail("状态文字仍在第一行");
+            if (statusBounds.Bottom < client.Bottom - 4)
+                return Fail("状态文字没贴底 " + statusBounds + " client " + client);
+
+            var idleDot = All(form).First(control => control.Text == "●").ForeColor;
+            queue.GameRunningProvider = () => true;
+            var runningDot = All(form).First(control => control.Text == "●").ForeColor;
+            if (idleDot.ToArgb() == runningDot.ToArgb())
+                return Fail("游戏在跑与否圆点颜色相同");
+            if (All(form).OfType<ProgressBar>().Any())
+                return Fail("表格上方还有进度条");
+
+            var progressRoot = Directory.CreateTempSubdirectory("melvor-layout-progress");
+            try
+            {
+                using var progressForm = OpenQueue(progressRoot, StopKind.CraftCount, new Point(-3200, -2000));
+                var percentText = All(progressForm).FirstOrDefault(control => control.Visible && control.Text.Contains("25%", StringComparison.Ordinal));
+                if (percentText == null)
+                    return Fail("当前行没有百分比");
+                var progressGrid = All(progressForm).OfType<DataGridView>().First();
+                var rowRect = progressGrid.GetRowDisplayRectangle(0, false);
+                var rowScreen = new Rectangle(progressGrid.PointToScreen(rowRect.Location), rowRect.Size);
+                if (!rowScreen.Contains(ScreenBounds(percentText)))
+                    return Fail("百分比不在当前行内 " + ScreenBounds(percentText) + " row " + rowScreen);
+                var meter = All(progressForm).FirstOrDefault(control => control is Panel && control.Height == 3 && control.Visible);
+                if (meter == null || !rowScreen.Contains(ScreenBounds(meter)))
+                    return Fail("进度色条不在当前行内");
+                if (!IsDark(progressForm.BackColor))
+                    return Fail("客户区不是深色 " + progressForm.BackColor);
+                var current = progressGrid.Rows[0].DefaultCellStyle;
+                if (!IsGreen(current.BackColor))
+                    return Fail("当前行不是绿色 " + current.BackColor);
+                var indexFont = progressGrid.Columns[0].DefaultCellStyle.Font;
+                var pathFont = progressGrid.Columns[1].DefaultCellStyle.Font;
+                if (indexFont == null || (indexFont.Name != "Cascadia Mono" && indexFont.Name != "Consolas"))
+                    return Fail("序号列不是等宽 " + indexFont?.Name);
+                if (pathFont == null || pathFont.Name != "Microsoft YaHei UI")
+                    return Fail("路径列不是微软雅黑 " + pathFont?.Name);
+            }
+            finally
+            {
+                progressRoot.Delete(true);
+            }
+
+            var foreverRoot = Directory.CreateTempSubdirectory("melvor-layout-forever");
+            try
+            {
+                using var foreverForm = OpenQueue(foreverRoot, StopKind.Forever, new Point(-2800, -2000));
+                if (All(foreverForm).Any(control => control.Visible && control.Text.Contains('%')))
+                    return Fail("无限仍显示百分比");
+                if (All(foreverForm).Any(control => control.Visible && control is Panel && control.Height == 3))
+                    return Fail("无限仍画进度条");
+            }
+            finally
+            {
+                foreverRoot.Delete(true);
+            }
+
+            var colorRoot = Directory.CreateTempSubdirectory("melvor-layout-color");
+            try
+            {
+                using var colorForm = OpenQueue(colorRoot, StopKind.CraftCount, new Point(-3600, -2000), pausedAt: 1, items: 3);
+                var colorGrid = All(colorForm).OfType<DataGridView>().First();
+                var done = colorGrid.Rows[0].DefaultCellStyle;
+                var paused = colorGrid.Rows[1].DefaultCellStyle;
+                if (!IsGray(done.ForeColor) || IsLight(done.BackColor))
+                    return Fail("已结束行不是灰字或铺了浅底 " + done.ForeColor + " / " + done.BackColor);
+                if (!IsAmber(paused.BackColor))
+                    return Fail("暂停行不是琥珀色 " + paused.BackColor);
+            }
+            finally
+            {
+                colorRoot.Delete(true);
+            }
 
             Console.WriteLine("layout-check ok");
             return 0;
@@ -125,6 +228,63 @@ internal static class LayoutCheck
         {
             root.Delete(true);
         }
+    }
+
+    static bool IsDark(Color color) => Luma(color) < 80;
+
+    static bool IsLight(Color color) => Luma(color) > 180;
+
+    static int Luma(Color color) => (color.R * 299 + color.G * 587 + color.B * 114) / 1000;
+
+    static bool IsGreen(Color color) => color.G > color.R + 15 && color.G > color.B + 10;
+
+    static bool IsAmber(Color color) => color.R > color.B + 20 && color.G > color.B + 10 && color.R + 15 >= color.G;
+
+    static bool IsGray(Color color)
+    {
+        var max = Math.Max(color.R, Math.Max(color.G, color.B));
+        var min = Math.Min(color.R, Math.Min(color.G, color.B));
+        return max - min < 40 && max < 200;
+    }
+
+    static Form OpenQueue(DirectoryInfo root, StopKind kind, Point location, int pausedAt = -1, int items = 1)
+    {
+        var exe = Path.Combine(root.FullName, "Melvor2.exe");
+        File.WriteAllBytes(exe, Array.Empty<byte>());
+        var mod = Path.Combine(root.FullName, "mods", "ActiveActionQueue");
+        Directory.CreateDirectory(mod);
+        CatalogStore.Write(Path.Combine(mod, "catalog.json"), new[]
+        {
+            new CatalogNode
+            {
+                Id = "MelvorBase:Woodcutting",
+                Name = "伐木",
+                Children = { CatalogNode.Leaf("oak", "普通树") },
+            },
+        });
+        var plan = new QueuePlan { Started = true, Paused = pausedAt >= 0, Index = pausedAt >= 0 ? pausedAt : 0 };
+        for (var i = 0; i < items; i++)
+        {
+            plan.Items.Add(new PlanItem
+            {
+                ActionId = "oak",
+                Stop = new StopSpec { Kind = kind, Count = kind == StopKind.CraftCount ? 20 : null },
+            });
+        }
+
+        PlanStore.Write(Path.Combine(mod, "plans.json"), plan);
+        ProgressStore.Write(Path.Combine(mod, "progress.json"), new TaskProgress { Done = 5, Target = 20 });
+        var queue = new QueueForm(new GameLocation(exe, null)) { Dock = DockStyle.Fill };
+        var form = new Form
+        {
+            ClientSize = new Size(760, 560),
+            StartPosition = FormStartPosition.Manual,
+            Location = location,
+        };
+        form.Controls.Add(queue);
+        form.Show();
+        Application.DoEvents();
+        return form;
     }
 
     static int Fail(string message)

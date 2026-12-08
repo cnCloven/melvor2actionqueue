@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Reflection;
+using System.Runtime.InteropServices;
 
 namespace MelvorLauncher;
 
@@ -27,11 +28,20 @@ internal sealed class MainForm : Form
         _queue = new QueueForm(located) { Dock = DockStyle.Fill };
         _queue.StatusText = "启动器已运行";
         _queue.GameRunningProvider = () => FindRunningGame() != null;
-        _queue.HeightChanged += height => ClientSize = new Size(ClientSize.Width, Math.Max(560, height));
         Controls.Add(_queue);
-        ClientSize = new Size(760, Math.Max(560, _queue.RequestedHeight));
         _watch.Tick += WatchGame;
     }
+
+    protected override void OnHandleCreated(EventArgs e)
+    {
+        base.OnHandleCreated(e);
+        var on = 1;
+        if (DwmSetWindowAttribute(Handle, 20, ref on, sizeof(int)) != 0)
+            DwmSetWindowAttribute(Handle, 19, ref on, sizeof(int));
+    }
+
+    [DllImport("dwmapi.dll")]
+    private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
 
     protected override void OnShown(EventArgs e)
     {

@@ -7,12 +7,20 @@ internal sealed class QueueForm : UserControl
 {
     private const int MaxLevels = 4;
     private const int RowHeight = 24;
-    private const int MinListArea = 282;
-    private const int ReasonStrip = 48;
-    private const int ProgressStrip = 36;
+    private const int RailWidth = 300;
+    private const int BottomBar = 22;
     private const int TopBar = 40;
     private const int DeleteColumn = 4;
     private const string BlueprintFilter = "任务蓝图 (*.json)|*.json";
+    private static readonly Color Ink = Color.FromArgb(22, 24, 29);
+    private static readonly Color Paper = Color.FromArgb(30, 33, 40);
+    private static readonly Color Line = Color.FromArgb(42, 46, 55);
+    private static readonly Color InkText = Color.FromArgb(230, 232, 238);
+    private static readonly Color Ash = Color.FromArgb(139, 145, 157);
+    private static readonly Color CurrentGreen = Color.FromArgb(26, 61, 46);
+    private static readonly Color PausedAmber = Color.FromArgb(61, 52, 32);
+    private static readonly Font UiFont = new("Microsoft YaHei UI", 10F);
+    private static readonly Font MonoFont = OpenMono();
 
     private static readonly HashSet<string> InfiniteSkills = new(StringComparer.Ordinal)
     {
@@ -42,11 +50,13 @@ internal sealed class QueueForm : UserControl
     private readonly Button _clear = new() { Text = "清除队列", AutoSize = true };
     private readonly Button _saveBlueprint = new() { Text = "保存蓝图", AutoSize = true, Enabled = false };
     private readonly Button _loadBlueprint = new() { Text = "载入蓝图", AutoSize = true };
-    private readonly Label _status = new() { AutoSize = true, TextAlign = ContentAlignment.MiddleLeft, Margin = new Padding(12, 8, 0, 0) };
-    private readonly ProgressBar _bar = new() { Minimum = 0, Maximum = 100, Dock = DockStyle.Fill, Style = ProgressBarStyle.Continuous };
-    private readonly Label _barText = new() { Width = 120, TextAlign = ContentAlignment.MiddleRight, Dock = DockStyle.Right };
-    private readonly Panel _progressPanel = new() { Height = ProgressStrip, Dock = DockStyle.Top, Padding = new Padding(6, 6, 6, 2) };
-    private readonly Label _reason = new() { AutoSize = false, Height = ReasonStrip };
+    private readonly Label _dot = new() { Text = "●", AutoSize = false, Width = 22, Dock = DockStyle.Left, TextAlign = ContentAlignment.MiddleCenter };
+    private readonly Label _statusLine = new() { AutoSize = false, Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft };
+    private readonly Panel _bottom = new() { Height = BottomBar, Dock = DockStyle.Bottom };
+    private readonly Panel _meter = new() { Height = 3, Visible = false };
+    private readonly Label _meterText = new() { AutoSize = false, Height = 16, Visible = false, TextAlign = ContentAlignment.MiddleRight };
+    private string _launcherStatus = "";
+    private string _detail = "";
     private readonly TableLayoutPanel _editor;
     private readonly TableLayoutPanel _endBox;
     private readonly FlowLayoutPanel _infiniteGroup;
@@ -54,29 +64,45 @@ internal sealed class QueueForm : UserControl
     private readonly System.Windows.Forms.Timer _refresh = new() { Interval = 1000 };
     [Browsable(false)]
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
-    internal Func<bool>? GameRunningProvider { get; set; }
+    internal Func<bool>? GameRunningProvider
+    {
+        get => _gameRunning;
+        set
+        {
+            _gameRunning = value;
+            ApplyRunningMark();
+        }
+    }
+
+    private Func<bool>? _gameRunning;
     private IReadOnlyList<CatalogNode>? _catalog;
     private string? _catalogStamp;
     private string? _planStamp;
     private string? _progressStamp;
+    private TaskProgress? _shownProgress;
     private bool _suppressEvents;
+    private bool _placing;
     private bool? _skillIsInfinite;
     private List<int> _deleteSelection = new();
-
-    internal event Action<int>? HeightChanged;
 
     [Browsable(false)]
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     internal string StatusText
     {
-        get => _status.Text;
-        set => _status.Text = value;
+        get => _launcherStatus;
+        set
+        {
+            _launcherStatus = value;
+            ShowStatusLine();
+        }
     }
 
     internal QueueForm(GameLocation location)
     {
         _location = location;
-        Font = new Font("Microsoft YaHei UI", 10F);
+        Font = UiFont;
+        BackColor = Ink;
+        ForeColor = InkText;
 
         _grid.Dock = DockStyle.Fill;
         _grid.ReadOnly = true;
@@ -86,17 +112,29 @@ internal sealed class QueueForm : UserControl
         _grid.SelectionMode = DataGridViewSelectionMode.FullRowSelect;
         _grid.MultiSelect = true;
         _grid.ColumnHeadersHeightSizeMode = DataGridViewColumnHeadersHeightSizeMode.DisableResizing;
-        _grid.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = "序号", Width = 44 });
-        _grid.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = "技能+子层级", AutoSizeMode = DataGridViewAutoSizeColumnMode.Fill });
+        _grid.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = "序号", Width = 44, DefaultCellStyle = new DataGridViewCellStyle { Font = MonoFont } });
+        _grid.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = "技能+子层级", AutoSizeMode = DataGridViewAutoSizeColumnMode.Fill, DefaultCellStyle = new DataGridViewCellStyle { Font = UiFont } });
         _grid.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = "停止条件", Width = 120 });
         _grid.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = "状态", Width = 56 });
-        _grid.Columns.Add(new DataGridViewButtonColumn { HeaderText = "", Width = 36 });
-        _progressPanel.Controls.Add(_bar);
-        _progressPanel.Controls.Add(_barText);
-        _reason.Dock = DockStyle.Top;
-        _reason.TextAlign = ContentAlignment.MiddleLeft;
+        _grid.Columns.Add(new DataGridViewButtonColumn
+        {
+            HeaderText = "",
+            Width = 36,
+            FlatStyle = FlatStyle.Flat,
+            DefaultCellStyle = new DataGridViewCellStyle { BackColor = Paper, ForeColor = InkText, SelectionBackColor = Paper, SelectionForeColor = InkText },
+        });
+        PaintGrid();
+        _meterText.Font = MonoFont;
+        _meterText.ForeColor = InkText;
+        _meterText.BackColor = CurrentGreen;
+        _grid.Controls.Add(_meter);
+        _grid.Controls.Add(_meterText);
+        _grid.Scroll += (_, _) => PlaceMeter();
+        _grid.Resize += (_, _) => PlaceMeter();
+        _bottom.Controls.Add(_statusLine);
+        _bottom.Controls.Add(_dot);
 
-        _editor = new TableLayoutPanel { Dock = DockStyle.Bottom, ColumnCount = 2, RowCount = MaxLevels, AutoSize = true };
+        _editor = new TableLayoutPanel { Dock = DockStyle.Top, ColumnCount = 2, RowCount = MaxLevels, AutoSize = true };
         _editor.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 110));
         _editor.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         for (var i = 0; i < MaxLevels; i++)
@@ -111,20 +149,19 @@ internal sealed class QueueForm : UserControl
         _infiniteGroup = BuildOptionRow((_levelRadio, _levelInput), (_countRadio, _countInput), (_foreverRadio, null));
         _materialGroup = BuildOptionRow((_consumeRadio, _consumeInput), (_reachRadio, _reachInput), (_exhaustRadio, null));
 
-        _endBox = new TableLayoutPanel { Dock = DockStyle.Bottom, ColumnCount = 2, RowCount = 2, AutoSize = true };
-        _endBox.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 72));
+        _endBox = new TableLayoutPanel { Dock = DockStyle.Top, ColumnCount = 1, RowCount = 3, AutoSize = true };
         _endBox.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        _endBox.RowStyles.Add(new RowStyle(SizeType.Absolute, RowHeight));
         _endBox.RowStyles.Add(new RowStyle(SizeType.Absolute, RowHeight));
         _endBox.RowStyles.Add(new RowStyle(SizeType.Absolute, RowHeight));
         _endBox.Controls.Add(endLabel, 0, 0);
         _infiniteGroup.Dock = DockStyle.Fill;
         _materialGroup.Dock = DockStyle.Fill;
-        _endBox.Controls.Add(_infiniteGroup, 1, 0);
-        _endBox.Controls.Add(_materialGroup, 1, 0);
+        _endBox.Controls.Add(_infiniteGroup, 0, 1);
+        _endBox.Controls.Add(_materialGroup, 0, 1);
         _add.Dock = DockStyle.Fill;
         _add.Margin = new Padding(0);
-        _endBox.Controls.Add(_add, 0, 1);
-        _endBox.SetColumnSpan(_add, 2);
+        _endBox.Controls.Add(_add, 0, 2);
 
         var topBar = new TableLayoutPanel
         {
@@ -153,15 +190,17 @@ internal sealed class QueueForm : UserControl
         leftBar.Controls.Add(_start);
         leftBar.Controls.Add(_clear);
         leftBar.Controls.Add(_saveBlueprint);
-        leftBar.Controls.Add(_status);
         topBar.Controls.Add(leftBar, 0, 0);
         topBar.Controls.Add(_loadBlueprint, 1, 0);
 
+        var rail = new Panel { Dock = DockStyle.Right, Width = RailWidth, BackColor = Ink };
+        rail.Controls.Add(_endBox);
+        rail.Controls.Add(_editor);
+        PaintChrome(topBar, leftBar, rail, endLabel);
+
         Controls.Add(_grid);
-        Controls.Add(_editor);
-        Controls.Add(_endBox);
-        Controls.Add(_progressPanel);
-        Controls.Add(_reason);
+        Controls.Add(rail);
+        Controls.Add(_bottom);
         Controls.Add(topBar);
 
         for (var i = 0; i < MaxLevels; i++)
@@ -200,31 +239,66 @@ internal sealed class QueueForm : UserControl
         ApplyStartEnabled();
     }
 
-    internal int RequestedHeight => TopBar + ReasonStrip + ProgressStrip + EditorHeight + EndBoxHeight + MinListArea;
-
-    private int EditorHeight
+    private static Font OpenMono()
     {
-        get
-        {
-            var height = 0;
-            for (var i = 0; i < MaxLevels; i++)
-            {
-                if (_levelLabels[i].Visible)
-                    height += RowHeight;
-            }
+        var font = new Font("Cascadia Mono", 10F);
+        if (font.Name.StartsWith("Cascadia", StringComparison.Ordinal))
+            return font;
+        font.Dispose();
+        return new Font("Consolas", 10F);
+    }
 
-            return height;
+    private void PaintGrid()
+    {
+        _grid.BackgroundColor = Ink;
+        _grid.GridColor = Line;
+        _grid.BorderStyle = BorderStyle.None;
+        _grid.CellBorderStyle = DataGridViewCellBorderStyle.SingleHorizontal;
+        _grid.EnableHeadersVisualStyles = false;
+        _grid.ColumnHeadersBorderStyle = DataGridViewHeaderBorderStyle.None;
+        _grid.ColumnHeadersDefaultCellStyle.BackColor = Paper;
+        _grid.ColumnHeadersDefaultCellStyle.ForeColor = InkText;
+        _grid.ColumnHeadersDefaultCellStyle.SelectionBackColor = Paper;
+        _grid.ColumnHeadersDefaultCellStyle.SelectionForeColor = InkText;
+        _grid.ColumnHeadersDefaultCellStyle.Font = UiFont;
+        _grid.DefaultCellStyle.BackColor = Paper;
+        _grid.DefaultCellStyle.ForeColor = InkText;
+        _grid.DefaultCellStyle.SelectionBackColor = Paper;
+        _grid.DefaultCellStyle.SelectionForeColor = InkText;
+        _grid.DefaultCellStyle.Font = UiFont;
+    }
+
+    private void PaintChrome(Control topBar, Control leftBar, Control rail, Label endLabel)
+    {
+        topBar.BackColor = Ink;
+        leftBar.BackColor = Ink;
+        rail.BackColor = Ink;
+        _bottom.BackColor = Ink;
+        _statusLine.BackColor = Ink;
+        _statusLine.ForeColor = InkText;
+        _dot.BackColor = Ink;
+        _editor.BackColor = Ink;
+        _endBox.BackColor = Ink;
+        endLabel.ForeColor = InkText;
+        endLabel.BackColor = Ink;
+        _infiniteGroup.BackColor = Ink;
+        _materialGroup.BackColor = Ink;
+        foreach (var button in new[] { _start, _clear, _saveBlueprint, _loadBlueprint, _add })
+        {
+            button.FlatStyle = FlatStyle.Flat;
+            button.BackColor = Paper;
+            button.ForeColor = InkText;
+            button.UseVisualStyleBackColor = false;
+            button.FlatAppearance.BorderColor = Line;
+            button.Font = UiFont;
         }
     }
 
-    private int EndBoxHeight
+    protected override void OnParentChanged(EventArgs e)
     {
-        get
-        {
-            if (!_endBox.Visible)
-                return 0;
-            return RowHeight * 2;
-        }
+        base.OnParentChanged(e);
+        if (Parent != null)
+            Parent.BackColor = Ink;
     }
 
     private static void AddRow(TableLayoutPanel table, int row, string labelText, Label label, Control editor)
@@ -232,6 +306,8 @@ internal sealed class QueueForm : UserControl
         table.RowStyles.Add(new RowStyle(SizeType.Absolute, RowHeight));
         label.Text = labelText;
         label.Dock = DockStyle.Fill;
+        label.ForeColor = InkText;
+        label.BackColor = Ink;
         table.Controls.Add(label, 0, row);
         editor.Dock = DockStyle.Fill;
         table.Controls.Add(editor, 1, row);
@@ -250,6 +326,8 @@ internal sealed class QueueForm : UserControl
         {
             radio.AutoSize = true;
             radio.Margin = new Padding(0, 2, 4, 0);
+            radio.ForeColor = InkText;
+            radio.BackColor = Ink;
             row.Controls.Add(radio);
             if (input == null)
                 continue;
@@ -273,7 +351,6 @@ internal sealed class QueueForm : UserControl
     {
         var skillSelectedNow = IsSkillSelected();
         var infiniteNow = skillSelectedNow && IsInfiniteSkillSelected();
-        var changed = _endBox.Visible != skillSelectedNow || (_skillIsInfinite ?? false) != infiniteNow;
         if (!skillSelectedNow)
         {
             if (_endBox.Visible)
@@ -301,8 +378,6 @@ internal sealed class QueueForm : UserControl
 
         UpdateInputs();
         ApplyEnabled();
-        if (changed)
-            HeightChanged?.Invoke(RequestedHeight);
     }
 
     private void UncheckAllRadios()
@@ -492,22 +567,11 @@ internal sealed class QueueForm : UserControl
         for (var i = 0; i < MaxLevels; i++)
             selections[i] = OptionAt(_levels[i])?.Node;
         var state = CascadeState.Compute(_catalog, selections);
-        var heightChanged = false;
         for (var i = 0; i < MaxLevels; i++)
         {
             var visible = state.LevelVisible[i];
-            if (_levelLabels[i].Visible != visible)
-            {
-                _levelLabels[i].Visible = visible;
-                heightChanged = true;
-            }
-
-            if (_levels[i].Visible != visible)
-            {
-                _levels[i].Visible = visible;
-                heightChanged = true;
-            }
-
+            _levelLabels[i].Visible = visible;
+            _levels[i].Visible = visible;
             _editor.RowStyles[i] = new RowStyle(SizeType.Absolute, visible ? RowHeight : 0);
 
             if (!visible && _levels[i].Items.Count > 0)
@@ -515,8 +579,6 @@ internal sealed class QueueForm : UserControl
         }
 
         UpdateEndBox();
-        if (heightChanged)
-            HeightChanged?.Invoke(RequestedHeight);
     }
 
     private void ShowPlan(QueuePlan? plan)
@@ -525,7 +587,7 @@ internal sealed class QueueForm : UserControl
         _grid.Rows.Clear();
         if (plan == null)
         {
-            _reason.Text = "计划文件读不了";
+            SetDetail("计划文件读不了");
             return;
         }
 
@@ -537,13 +599,17 @@ internal sealed class QueueForm : UserControl
             var rowIndex = _grid.Rows.Add((i + 1).ToString(), path, item.Stop.Summary(), mark);
             var row = _grid.Rows[rowIndex];
             row.Cells[DeleteColumn].Value = "✕";
-            row.DefaultCellStyle.BackColor = mark switch
+            var back = mark switch
             {
-                "当前" => Color.FromArgb(229, 243, 255),
-                "暂停" => Color.FromArgb(255, 236, 179),
-                "已结束" => Color.FromArgb(240, 240, 240),
-                _ => Color.Empty,
+                "当前" => CurrentGreen,
+                "暂停" => PausedAmber,
+                _ => Paper,
             };
+            var fore = mark == "已结束" ? Ash : InkText;
+            row.DefaultCellStyle.BackColor = back;
+            row.DefaultCellStyle.ForeColor = fore;
+            row.DefaultCellStyle.SelectionBackColor = back;
+            row.DefaultCellStyle.SelectionForeColor = fore;
         }
 
         if (IsHandleCreated)
@@ -563,16 +629,86 @@ internal sealed class QueueForm : UserControl
         _progressStamp = stamp;
         var progress = ProgressStore.Read(path);
         var label = ProgressMath.PercentLabel(progress);
-        if (progress == null || label == null)
+        if (progress == null || label == null || !CurrentStopShowsPercent())
         {
-            _bar.Value = 0;
-            _barText.Text = "";
+            _shownProgress = null;
+            _meterText.Text = "";
+            HideMeter();
             return;
         }
 
-        _bar.Value = Math.Clamp(ProgressMath.Percent(progress) ?? 0, _bar.Minimum, _bar.Maximum);
-        _barText.Text = progress.Done + "/" + progress.Target + "  " + label;
+        _shownProgress = progress;
+        PlaceMeter();
     }
+
+    private bool CurrentStopShowsPercent()
+    {
+        var plan = ReadPlan();
+        if (plan == null || plan.Index < 0 || plan.Index >= plan.Items.Count)
+            return false;
+        var kind = plan.Items[plan.Index].Stop.Kind;
+        return kind is not (StopKind.Forever or StopKind.BankFull);
+    }
+
+    private void HideMeter()
+    {
+        _meter.Visible = false;
+        _meterText.Visible = false;
+    }
+
+    protected override void OnLayout(LayoutEventArgs e)
+    {
+        base.OnLayout(e);
+        PlaceMeter();
+    }
+
+    private void PlaceMeter()
+    {
+        if (_placing || _shownProgress == null || !CurrentStopShowsPercent())
+        {
+            if (!_placing)
+                HideMeter();
+            return;
+        }
+
+        var plan = ReadPlan();
+        if (plan == null || plan.Index < 0 || plan.Index >= _grid.Rows.Count)
+        {
+            HideMeter();
+            return;
+        }
+
+        var row = _grid.GetRowDisplayRectangle(plan.Index, false);
+        if (row.Height <= 0 || row.Bottom <= 0 || row.Top >= _grid.ClientSize.Height)
+        {
+            HideMeter();
+            return;
+        }
+
+        var percent = ProgressMath.Percent(_shownProgress) ?? 0;
+        var label = ProgressMath.PercentLabel(_shownProgress);
+        var span = Math.Max(0, row.Width - DeleteColumnWidth());
+        _placing = true;
+        try
+        {
+            _meter.BackColor = Color.FromArgb(62, 207, 142);
+            _meterText.BackColor = CurrentGreen;
+            _meter.SetBounds(row.Left, Math.Max(row.Top, row.Bottom - 3), Math.Max(0, span * percent / 100), 3);
+            _meterText.Text = _shownProgress.Done + "/" + _shownProgress.Target + "  " + label;
+            _meterText.SetBounds(row.Left + Math.Max(0, span - 140), row.Top + 1, Math.Min(140, span), Math.Max(1, row.Height - 4));
+            _meter.Visible = true;
+            _meterText.Visible = true;
+            _meter.BringToFront();
+            _meterText.BringToFront();
+        }
+        finally
+        {
+            _placing = false;
+        }
+    }
+
+    private int DeleteColumnWidth()
+        => _grid.Columns.Count > DeleteColumn ? _grid.Columns[DeleteColumn].Width : 36;
 
     private static string StatusMark(QueuePlan plan, int i)
     {
@@ -610,15 +746,29 @@ internal sealed class QueueForm : UserControl
 
     private void ApplySaveEnabled() => _saveBlueprint.Enabled = SelectedIndices().Count > 0;
 
+    private void SetDetail(string text)
+    {
+        _detail = text;
+        ShowStatusLine();
+    }
+
+    private void ShowStatusLine() => _statusLine.Text = string.IsNullOrEmpty(_detail) ? _launcherStatus : _detail;
+
+    private void ApplyRunningMark()
+    {
+        var running = GameRunningProvider?.Invoke() == true;
+        _dot.ForeColor = running ? Color.FromArgb(62, 207, 142) : Ash;
+    }
+
     private void ApplyEnabled()
     {
         var state = QueueUiState.Create(_location, _catalog != null, SelectedLeaf() != null && EndConditionFilled(), false);
         _add.Enabled = state.AddEnabled;
         _loadBlueprint.Enabled = _catalog != null;
         if (!string.IsNullOrEmpty(state.Reason))
-            _reason.Text = state.Reason;
-        else if (_reason.Text is "找不到 Melvor2.exe" or "找到多份 Melvor2.exe" or "游戏还没报出动作")
-            _reason.Text = "";
+            SetDetail(state.Reason);
+        else if (_detail is "找不到 Melvor2.exe" or "找到多份 Melvor2.exe" or "游戏还没报出动作")
+            SetDetail("");
     }
 
     private void ApplyStartEnabled()
@@ -626,6 +776,7 @@ internal sealed class QueueForm : UserControl
         var gameRunning = GameRunningProvider?.Invoke() == true;
         _start.Enabled = gameRunning;
         _clear.Enabled = QueueUiState.CanClear(ReadPlan(), gameRunning);
+        ApplyRunningMark();
     }
 
     private void ShowPluginStatus()
@@ -637,7 +788,7 @@ internal sealed class QueueForm : UserControl
             return;
         var text = File.ReadAllText(path).Trim();
         if (text.Length > 0)
-            _reason.Text = text;
+            SetDetail(text);
     }
 
     private bool EndConditionFilled()
@@ -676,14 +827,14 @@ internal sealed class QueueForm : UserControl
         var stop = BuildStop();
         if (stop == null)
         {
-            _reason.Text = "停止条件没填完整";
+            SetDetail("停止条件没填完整");
             return;
         }
 
         var edited = PlanEditor.TryAdd(plan, _catalog, leaf.Id, stop);
         if (!edited.Ok || edited.Plan == null)
         {
-            _reason.Text = edited.Error ?? "不能添加";
+            SetDetail(edited.Error ?? "不能添加");
             return;
         }
 
@@ -731,14 +882,14 @@ internal sealed class QueueForm : UserControl
         var plan = PlanStore.Read(planPath);
         if (plan == null)
         {
-            _reason.Text = "计划文件读不了";
+            SetDetail("计划文件读不了");
             return;
         }
 
         var taken = BlueprintEditor.TryTake(plan, SelectedIndices());
         if (!taken.Ok || taken.Blueprint == null)
         {
-            _reason.Text = taken.Error ?? "选中的任务已经不在队列里";
+            SetDetail(taken.Error ?? "选中的任务已经不在队列里");
             return;
         }
 
@@ -755,7 +906,7 @@ internal sealed class QueueForm : UserControl
         var rejected = BlueprintEditor.RejectPlanPath(dialog.FileName, planPath);
         if (rejected != null)
         {
-            _reason.Text = rejected;
+            SetDetail(rejected);
             return;
         }
 
@@ -778,14 +929,14 @@ internal sealed class QueueForm : UserControl
         var plan = PlanStore.Read(planPath);
         if (plan == null)
         {
-            _reason.Text = "计划文件读不了";
+            SetDetail("计划文件读不了");
             return;
         }
 
         var edited = BlueprintEditor.TryAppend(plan, _catalog, BlueprintStore.Read(dialog.FileName));
         if (!edited.Ok || edited.Plan == null)
         {
-            _reason.Text = edited.Error ?? "这个蓝图打不开";
+            SetDetail(edited.Error ?? "这个蓝图打不开");
             return;
         }
 
@@ -815,7 +966,7 @@ internal sealed class QueueForm : UserControl
         var edited = PlanEditor.TryRemove(plan, targets);
         if (!edited.Ok || edited.Plan == null)
         {
-            _reason.Text = edited.Error ?? "不能删除";
+            SetDetail(edited.Error ?? "不能删除");
             return;
         }
 
