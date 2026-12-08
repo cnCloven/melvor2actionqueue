@@ -20,7 +20,7 @@ internal sealed class MainForm : Form
         StartPosition = FormStartPosition.CenterScreen;
         FormBorderStyle = FormBorderStyle.FixedSingle;
         MaximizeBox = false;
-        ClientSize = new Size(560, 560);
+        ClientSize = new Size(760, 560);
         Font = new Font("Microsoft YaHei UI", 11F);
 
         _status = new Label
@@ -33,10 +33,11 @@ internal sealed class MainForm : Form
         };
         var located = ActiveActionQueue.GameInstalls.Locate(AppContext.BaseDirectory, SteamLibraries.FindMelvorExecutables());
         var queue = new QueueForm(located) { Dock = DockStyle.Fill };
+        queue.GameRunningProvider = () => FindRunningGame() != null;
         queue.HeightChanged += height => ClientSize = new Size(ClientSize.Width, Math.Max(560, height + _status.Height));
         Controls.Add(queue);
         Controls.Add(_status);
-        ClientSize = new Size(560, Math.Max(560, queue.RequestedHeight + _status.Height));
+        ClientSize = new Size(760, Math.Max(560, queue.RequestedHeight + _status.Height));
         _watch.Tick += WatchGame;
     }
 
@@ -55,9 +56,19 @@ internal sealed class MainForm : Form
             return;
         }
 
-        if (Process.GetProcessesByName("Melvor2").Length > 0)
+        _processName = Path.GetFileNameWithoutExtension(executables[0]);
+        var stuckShell = DropStaleShells();
+        if (FindRunningGame() != null)
         {
-            _status.Text = "游戏已在运行，跳过安装";
+            _status.Text = "游戏已在运行";
+            InstallMod(Path.GetDirectoryName(executables[0])!);
+            _watch.Start();
+            return;
+        }
+
+        if (stuckShell)
+        {
+            _status.Text = "有卡住的 Melvor2 进程，结束不了";
             return;
         }
 
@@ -65,6 +76,29 @@ internal sealed class MainForm : Form
         if (!InstallMod(gameDir))
             _status.Text = "安装队列 mod 失败，仍尝试启动游戏…";
         OpenGame(executables[0], SteamLibraries.AppIdForExecutable(executables[0]));
+    }
+
+    private static bool DropStaleShells()
+    {
+        var stuck = false;
+        foreach (var process in Process.GetProcessesByName("Melvor2"))
+        {
+            try
+            {
+                if (IsStaleShell(process))
+                    process.Kill();
+            }
+            catch (Exception)
+            {
+                stuck = true;
+            }
+            finally
+            {
+                process.Dispose();
+            }
+        }
+
+        return stuck;
     }
 
     private static bool InstallMod(string gameDir)
@@ -183,7 +217,26 @@ internal sealed class MainForm : Form
 
         try
         {
-            return !process.HasExited;
+            if (process.HasExited)
+                return false;
+            // 刚拉起的进程工作集还很小，也算活着；挂了一分钟以上仍只有空壳大小的，不当成游戏。
+            if (process.WorkingSet64 >= 1024 * 1024)
+                return true;
+            return DateTime.Now - process.StartTime < TimeSpan.FromMinutes(1);
+        }
+        catch (Exception)
+        {
+            return false;
+        }
+    }
+
+    private static bool IsStaleShell(Process process)
+    {
+        try
+        {
+            return !process.HasExited
+                && process.WorkingSet64 < 1024 * 1024
+                && DateTime.Now - process.StartTime >= TimeSpan.FromMinutes(1);
         }
         catch (Exception)
         {

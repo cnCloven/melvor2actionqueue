@@ -1,5 +1,6 @@
 namespace MelvorLauncher;
 
+using System.ComponentModel;
 using ActiveActionQueue;
 
 internal sealed class QueueForm : UserControl
@@ -10,6 +11,7 @@ internal sealed class QueueForm : UserControl
     private const int EndRowsMaterial = 5;
     private const int MinListArea = 282;
     private const int ReasonStrip = 48;
+    private const int ProgressStrip = 36;
     private const int ButtonsHeight = 44;
     private const int DeleteColumn = 4;
 
@@ -36,17 +38,25 @@ internal sealed class QueueForm : UserControl
     private readonly TextBox _reachInput = new();
     private readonly RadioButton _exhaustRadio = new() { Text = "耗尽" };
     private readonly Button _add = new() { Text = "添加" };
+    private readonly Button _start = new() { Text = "开始" };
     private readonly Button _up = new() { Text = "上移" };
     private readonly Button _down = new() { Text = "下移" };
+    private readonly ProgressBar _bar = new() { Minimum = 0, Maximum = 100, Dock = DockStyle.Fill, Style = ProgressBarStyle.Continuous };
+    private readonly Label _barText = new() { Width = 120, TextAlign = ContentAlignment.MiddleRight, Dock = DockStyle.Right };
+    private readonly Panel _progressPanel = new() { Height = ProgressStrip, Dock = DockStyle.Top, Padding = new Padding(6, 6, 6, 2) };
     private readonly Label _reason = new() { AutoSize = false, Height = ReasonStrip };
     private readonly TableLayoutPanel _editor;
     private readonly TableLayoutPanel _endBox;
     private readonly TableLayoutPanel _infiniteGroup;
     private readonly TableLayoutPanel _materialGroup;
     private readonly System.Windows.Forms.Timer _refresh = new() { Interval = 1000 };
+    [Browsable(false)]
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    internal Func<bool>? GameRunningProvider { get; set; }
     private IReadOnlyList<CatalogNode>? _catalog;
     private string? _catalogStamp;
     private string? _planStamp;
+    private string? _progressStamp;
     private bool _suppressEvents;
     private bool? _skillIsInfinite;
     private List<int> _deleteSelection = new();
@@ -68,13 +78,15 @@ internal sealed class QueueForm : UserControl
         _grid.ColumnHeadersHeightSizeMode = DataGridViewColumnHeadersHeightSizeMode.DisableResizing;
         _grid.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = "序号", Width = 44 });
         _grid.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = "技能+子层级", AutoSizeMode = DataGridViewAutoSizeColumnMode.Fill });
-        _grid.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = "停止条件", Width = 170 });
+        _grid.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = "停止条件", Width = 120 });
         _grid.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = "状态", Width = 56 });
         _grid.Columns.Add(new DataGridViewButtonColumn { HeaderText = "", Width = 36 });
+        _progressPanel.Controls.Add(_bar);
+        _progressPanel.Controls.Add(_barText);
         _reason.Dock = DockStyle.Top;
         _reason.TextAlign = ContentAlignment.MiddleLeft;
 
-        _editor = new TableLayoutPanel { Dock = DockStyle.Bottom, ColumnCount = 2, RowCount = MaxLevels };
+        _editor = new TableLayoutPanel { Dock = DockStyle.Bottom, ColumnCount = 2, RowCount = MaxLevels, AutoSize = true };
         _editor.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 110));
         _editor.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         for (var i = 0; i < MaxLevels; i++)
@@ -90,7 +102,7 @@ internal sealed class QueueForm : UserControl
         _infiniteGroup = BuildRadioGroup((_levelRadio, _levelInput), (_countRadio, _countInput));
         _materialGroup = BuildRadioGroup((_consumeRadio, _consumeInput), (_reachRadio, _reachInput), (_exhaustRadio, null));
 
-        _endBox = new TableLayoutPanel { Dock = DockStyle.Bottom, ColumnCount = 1 };
+        _endBox = new TableLayoutPanel { Dock = DockStyle.Bottom, ColumnCount = 1, AutoSize = true };
         _endBox.RowStyles.Add(new RowStyle(SizeType.Absolute, RowHeight));
         _endBox.RowStyles.Add(new RowStyle(SizeType.Absolute, RowHeight * 2));
         _endBox.RowStyles.Add(new RowStyle(SizeType.Absolute, RowHeight * 3));
@@ -103,12 +115,13 @@ internal sealed class QueueForm : UserControl
         _endBox.Controls.Add(_add, 0, 3);
 
         var buttons = new FlowLayoutPanel { Dock = DockStyle.Bottom, Height = ButtonsHeight, FlowDirection = FlowDirection.LeftToRight };
-        buttons.Controls.AddRange(new Control[] { _up, _down });
+        buttons.Controls.AddRange(new Control[] { _start, _up, _down });
 
         Controls.Add(_grid);
         Controls.Add(_editor);
         Controls.Add(buttons);
         Controls.Add(_endBox);
+        Controls.Add(_progressPanel);
         Controls.Add(_reason);
 
         for (var i = 0; i < MaxLevels; i++)
@@ -118,24 +131,35 @@ internal sealed class QueueForm : UserControl
         }
 
         foreach (var radio in new[] { _levelRadio, _countRadio, _consumeRadio, _reachRadio, _exhaustRadio })
-            radio.CheckedChanged += (_, _) => UpdateInputs();
+            radio.CheckedChanged += (_, _) =>
+            {
+                UpdateInputs();
+                ApplyEnabled();
+            };
 
         foreach (var input in new[] { _levelInput, _countInput, _consumeInput, _reachInput })
             input.TextChanged += (_, _) => ApplyEnabled();
 
         _add.Click += (_, _) => AddSelected();
+        _start.Click += (_, _) => StartQueue();
         _up.Click += (_, _) => MoveSelected(-1);
         _down.Click += (_, _) => MoveSelected(1);
         _grid.SelectionChanged += (_, _) => ApplyEnabled();
         _grid.CellContentClick += OnGridCellClick;
         _grid.MouseDown += OnGridMouseDown;
-        _refresh.Tick += (_, _) => Reload(false);
+        _refresh.Tick += (_, _) =>
+        {
+            Reload(false);
+            ApplyStartEnabled();
+            ShowPluginStatus();
+        };
         _refresh.Start();
         UpdateEndBox();
         Reload(true);
+        ApplyStartEnabled();
     }
 
-    internal int RequestedHeight => ReasonStrip + EditorHeight + EndBoxHeight + ButtonsHeight + MinListArea;
+    internal int RequestedHeight => ReasonStrip + ProgressStrip + EditorHeight + EndBoxHeight + ButtonsHeight + MinListArea;
 
     private int EditorHeight
     {
@@ -302,7 +326,10 @@ internal sealed class QueueForm : UserControl
         var catalogStamp = Stamp(catalogPath);
         var planStamp = Stamp(planPath);
         if (!force && catalogStamp == _catalogStamp && planStamp == _planStamp)
+        {
+            RefreshProgress(false);
             return;
+        }
         var selectedIds = CaptureSelection();
         _catalogStamp = catalogStamp;
         _planStamp = planStamp;
@@ -315,7 +342,7 @@ internal sealed class QueueForm : UserControl
                 ClearItems(_levels[i]);
             if (_catalog != null)
             {
-                foreach (var skill in _catalog)
+                foreach (var skill in CatalogSort.ByLevel(_catalog))
                     AddItem(_levels[0], skill);
                 RestoreSelection(selectedIds);
             }
@@ -327,6 +354,7 @@ internal sealed class QueueForm : UserControl
 
         ApplyCascade();
         ShowPlan(PlanStore.Read(planPath));
+        RefreshProgress(true);
         ApplyEnabled();
     }
 
@@ -355,10 +383,9 @@ internal sealed class QueueForm : UserControl
 
     private static int FindItemIndex(ComboBox box, string id)
     {
-        var suffix = "  " + id;
         for (var i = 0; i < box.Items.Count; i++)
         {
-            if (((string)box.Items[i]!).EndsWith(suffix, StringComparison.Ordinal))
+            if (box.Items[i] is ComboOption option && option.Node.Id == id)
                 return i;
         }
 
@@ -381,13 +408,19 @@ internal sealed class QueueForm : UserControl
         var node = SelectedNode(level);
         if (node == null || node.IsLeaf || level + 1 >= MaxLevels)
             return;
-        foreach (var child in node.Children)
+        foreach (var child in CatalogSort.ByLevel(node.Children))
             AddItem(_levels[level + 1], child);
     }
 
     private static void AddItem(ComboBox box, CatalogNode node)
     {
-        box.Items.Add(node.Name + "  " + node.Id);
+        box.Items.Add(new ComboOption(node));
+    }
+
+    private sealed record ComboOption(CatalogNode Node)
+    {
+        public override string ToString() =>
+            Node.Level is int level ? Node.Name + " (Lv " + level + ")" : Node.Name;
     }
 
     private static void ClearItems(ComboBox box) => box.Items.Clear();
@@ -395,19 +428,14 @@ internal sealed class QueueForm : UserControl
     private bool HasSelection(int level)
         => _levels[level].SelectedIndex >= 0 && _levels[level].SelectedIndex < _levels[level].Items.Count;
 
-    private CatalogNode? SelectedNode(int level)
-    {
-        if (_catalog == null || !HasSelection(0))
-            return null;
-        var node = _catalog[_levels[0].SelectedIndex];
-        for (var i = 1; i <= level; i++)
-        {
-            if (!HasSelection(i))
-                return null;
-            node = node.Children[_levels[i].SelectedIndex];
-        }
+    private CatalogNode? SelectedNode(int level) => OptionAt(_levels[level])?.Node;
 
-        return node;
+    private static ComboOption? OptionAt(ComboBox box)
+    {
+        var index = box.SelectedIndex;
+        if (index < 0 || index >= box.Items.Count)
+            return null;
+        return box.Items[index] as ComboOption;
     }
 
     private CatalogNode? SelectedLeaf()
@@ -425,9 +453,9 @@ internal sealed class QueueForm : UserControl
 
     private void ApplyCascade()
     {
-        var selections = new int[MaxLevels];
+        var selections = new CatalogNode?[MaxLevels];
         for (var i = 0; i < MaxLevels; i++)
-            selections[i] = HasSelection(i) ? _levels[i].SelectedIndex : -1;
+            selections[i] = OptionAt(_levels[i])?.Node;
         var state = CascadeState.Compute(_catalog, selections);
         var heightChanged = false;
         for (var i = 0; i < MaxLevels; i++)
@@ -444,6 +472,8 @@ internal sealed class QueueForm : UserControl
                 _levels[i].Visible = visible;
                 heightChanged = true;
             }
+
+            _editor.RowStyles[i] = new RowStyle(SizeType.Absolute, visible ? RowHeight : 0);
 
             if (!visible && _levels[i].Items.Count > 0)
                 ClearItems(_levels[i]);
@@ -485,6 +515,28 @@ internal sealed class QueueForm : UserControl
             BeginInvoke(() => RestoreGridSelection(selectedIndices));
         else
             RestoreGridSelection(selectedIndices);
+    }
+
+    private void RefreshProgress(bool force)
+    {
+        if (_location.ModDirectory == null)
+            return;
+        var path = Path.Combine(_location.ModDirectory, "progress.json");
+        var stamp = Stamp(path);
+        if (!force && stamp == _progressStamp)
+            return;
+        _progressStamp = stamp;
+        var progress = ProgressStore.Read(path);
+        var label = ProgressMath.PercentLabel(progress);
+        if (progress == null || label == null)
+        {
+            _bar.Value = 0;
+            _barText.Text = "";
+            return;
+        }
+
+        _bar.Value = Math.Clamp(ProgressMath.Percent(progress) ?? 0, _bar.Minimum, _bar.Maximum);
+        _barText.Text = progress.Done + "/" + progress.Target + "  " + label;
     }
 
     private static string StatusMark(QueuePlan plan, int i)
@@ -546,6 +598,23 @@ internal sealed class QueueForm : UserControl
             _reason.Text = "";
     }
 
+    private void ApplyStartEnabled()
+    {
+        _start.Enabled = GameRunningProvider?.Invoke() == true;
+    }
+
+    private void ShowPluginStatus()
+    {
+        if (_location.ModDirectory == null)
+            return;
+        var path = Path.Combine(_location.ModDirectory, "status.txt");
+        if (!File.Exists(path))
+            return;
+        var text = File.ReadAllText(path).Trim();
+        if (text.Length > 0)
+            _reason.Text = text;
+    }
+
     private bool EndConditionFilled()
     {
         if (_skillIsInfinite == true)
@@ -592,6 +661,18 @@ internal sealed class QueueForm : UserControl
         }
 
         PlanStore.Write(Path.Combine(_location.ModDirectory, "plans.json"), edited.Plan);
+        Reload(true);
+    }
+
+    private void StartQueue()
+    {
+        if (_location.ModDirectory == null)
+            return;
+        var path = Path.Combine(_location.ModDirectory, "plans.json");
+        var plan = PlanStore.Read(path) ?? new QueuePlan();
+        plan.Started = true;
+        plan.Paused = false;
+        PlanStore.Write(path, plan);
         Reload(true);
     }
 

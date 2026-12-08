@@ -18,6 +18,7 @@ public sealed class LoopOutcome
     public StopSpec? Stop { get; set; }
     public bool IndexChanged { get; set; }
     public bool Paused { get; set; }
+    public bool Replace { get; set; }
 }
 
 public sealed class QueueLoop
@@ -25,6 +26,7 @@ public sealed class QueueLoop
     bool _driving;
     bool _catalogWritten;
     bool _waitRunning;
+    string? _armedId;
 
     public QueueLoop(bool driving) => _driving = driving;
 
@@ -34,6 +36,7 @@ public sealed class QueueLoop
     {
         _driving = false;
         _waitRunning = false;
+        _armedId = null;
     }
 
     public void ResetCatalog() => _catalogWritten = false;
@@ -53,9 +56,22 @@ public sealed class QueueLoop
         if (!_driving || !view.ProcessAlive || view.Offline)
             return outcome;
 
-        if (view.ActionStopped)
+        if (!plan.Started)
+            return outcome;
+
+        var wanted = plan.Index >= 0 && plan.Index < plan.Items.Count ? plan.Items[plan.Index].ActionId : null;
+        var switched = _armedId != null && _armedId != wanted;
+        if (switched)
         {
             _waitRunning = false;
+            _armedId = null;
+            outcome.Replace = true;
+        }
+
+        if (view.ActionStopped && !switched)
+        {
+            _waitRunning = false;
+            _armedId = null;
             if (view.ConditionMet && !plan.Paused)
             {
                 plan.Index++;
@@ -86,8 +102,13 @@ public sealed class QueueLoop
         outcome.Start = true;
         outcome.ActionId = item.ActionId;
         outcome.Stop = item.Stop;
+        _armedId = item.ActionId;
         _waitRunning = true;
     }
 
-    public void CancelArm() => _waitRunning = false;
+    public void CancelArm()
+    {
+        _waitRunning = false;
+        _armedId = null;
+    }
 }

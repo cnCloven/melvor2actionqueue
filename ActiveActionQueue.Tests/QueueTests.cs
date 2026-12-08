@@ -188,6 +188,7 @@ public sealed class StopMemberTests
 
     internal static QueuePlan TwoCraft() => new()
     {
+        Started = true,
         Items =
         {
             new PlanItem { ActionId = "first", Stop = new StopSpec { Kind = StopKind.CraftCount, Count = 1 } },
@@ -261,6 +262,7 @@ public sealed class QueueLoopTests
         var loop = new QueueLoop(true);
         var plan = new QueuePlan
         {
+            Started = true,
             Items = { new PlanItem { ActionId = "only", Stop = new StopSpec { Kind = StopKind.CraftCount, Count = 1 } } },
         };
         Assert.True(loop.Tick(new LoopView { SaveLoaded = true, ProcessAlive = true }, plan).Start);
@@ -327,6 +329,49 @@ public sealed class QueueLoopTests
     }
 
     [Fact]
+    public void DeletedCurrentItem_StartsTheNewCurrent_WithoutPausing()
+    {
+        var loop = new QueueLoop(true);
+        var plan = new QueuePlan
+        {
+            Started = true,
+            Items =
+            {
+                new PlanItem { ActionId = "MelvorBase:TeakTree", Stop = new StopSpec { Kind = StopKind.Level, Level = 100 } },
+                new PlanItem { ActionId = "MelvorBase:MoonlightMinnow", Stop = new StopSpec { Kind = StopKind.Exhaust } },
+            },
+        };
+        var started = loop.Tick(new LoopView { SaveLoaded = true, ProcessAlive = true }, plan);
+        Assert.Equal("MelvorBase:TeakTree", started.ActionId);
+
+        plan.Items.RemoveAt(0);
+        var next = loop.Tick(new LoopView { SaveLoaded = true, ProcessAlive = true, CurrentRunning = true }, plan);
+        Assert.True(next.Replace);
+        Assert.True(next.Start);
+        Assert.Equal("MelvorBase:MoonlightMinnow", next.ActionId);
+        Assert.False(plan.Paused);
+        Assert.Equal(0, plan.Index);
+    }
+
+    [Fact]
+    public void NotStarted_DoesNotArm_ButStillWritesCatalog()
+    {
+        var loop = new QueueLoop(true);
+        var plan = StopMemberTests.TwoCraft();
+        plan.Started = false;
+        var outcome = loop.Tick(new LoopView { SaveLoaded = true, ProcessAlive = true }, plan);
+        Assert.False(outcome.Start);
+        Assert.False(outcome.IndexChanged);
+        Assert.False(outcome.Paused);
+        Assert.True(outcome.WriteCatalog);
+
+        var stopped = loop.Tick(new LoopView { SaveLoaded = true, ProcessAlive = true, ActionStopped = true, ConditionMet = true }, plan);
+        Assert.False(stopped.Start);
+        Assert.Equal(0, plan.Index);
+        Assert.False(plan.Paused);
+    }
+
+    [Fact]
     public void LevelQuantityAndBankFull_AlsoAdvance()
     {
         foreach (var kind in new[] { StopKind.Quantity, StopKind.Level, StopKind.BankFull, StopKind.Exhaust })
@@ -334,6 +379,7 @@ public sealed class QueueLoopTests
             var loop = new QueueLoop(true);
             var plan = new QueuePlan
             {
+                Started = true,
                 Items =
                 {
                     new PlanItem { ActionId = "a", Stop = new StopSpec { Kind = kind } },
@@ -443,6 +489,83 @@ public sealed class PlanTests
         var resumed = PlanEditor.Continue(paused);
         Assert.False(resumed.Paused);
         Assert.Equal(1, resumed.Index);
+    }
+
+    [Fact]
+    public void Started_RoundTripsThroughCopyAndJson()
+    {
+        var root = Directory.CreateTempSubdirectory("melvor-plan-started");
+        try
+        {
+            var exe = Path.Combine(root.FullName, "Melvor2.exe");
+            File.WriteAllBytes(exe, Array.Empty<byte>());
+            var location = GameInstalls.Locate(root.FullName, Array.Empty<string>());
+            var path = Path.Combine(location.ModDirectory!, "plans.json");
+            var plan = new QueuePlan
+            {
+                Started = true,
+                Items = { new PlanItem { ActionId = "oak", Stop = new StopSpec { Kind = StopKind.CraftCount, Count = 1 } } },
+            };
+            PlanStore.Write(path, plan);
+            var read = PlanStore.Read(path)!;
+            Assert.True(read.Started);
+            Assert.True(read.Copy().Started);
+
+            read.Index++;
+            PlanStore.Write(path, read);
+            var rewritten = PlanStore.Read(path)!;
+            Assert.True(rewritten.Started);
+            Assert.Equal(1, rewritten.Index);
+
+            Assert.False(new QueuePlan().Copy().Started);
+        }
+        finally
+        {
+            root.Delete(true);
+        }
+    }
+
+    [Fact]
+    public void Read_WhenFileLocked_ReturnsNull()
+    {
+        var root = Directory.CreateTempSubdirectory("melvor-plan-lock");
+        try
+        {
+            var path = Path.Combine(root.FullName, "plans.json");
+            PlanStore.Write(path, new QueuePlan { Started = true, Index = 2 });
+            using var hold = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+            Assert.Null(PlanStore.Read(path));
+        }
+        finally
+        {
+            root.Delete(true);
+        }
+    }
+
+    [Fact]
+    public void TransientIo_DoesNotStopTheDriver()
+    {
+        Assert.True(QueueSession.IsTransientIo(new IOException()));
+        Assert.True(QueueSession.IsTransientIo(new FileNotFoundException()));
+        Assert.False(QueueSession.IsTransientIo(new InvalidOperationException()));
+    }
+
+    [Fact]
+    public void OldPlan_WithoutStarted_ReadsAsFalse()
+    {
+        var root = Directory.CreateTempSubdirectory("melvor-plan-started");
+        try
+        {
+            var path = Path.Combine(root.FullName, "plans.json");
+            File.WriteAllText(path, """{"paused":false,"index":0,"items":[]}""");
+            var read = PlanStore.Read(path)!;
+            Assert.False(read.Started);
+            Assert.False(read.Paused);
+        }
+        finally
+        {
+            root.Delete(true);
+        }
     }
 
     [Fact]
@@ -770,6 +893,132 @@ public sealed class LiveStopTests
         Assert.Contains("TryStart 返回 false，失败", File.ReadAllText(path), StringComparison.Ordinal);
     }
 
+    [Fact]
+    public void FishingSpot_SetsLocation_SelectsRecipe_AndStarts()
+    {
+        var fish = new ActiveFish { Recipe = new IdBox { Id = "MelvorBase:Glowfin" } };
+        var spot = new ActiveSpot
+        {
+            Location = new IdBox { Id = "MelvorBase:GlowingRift" },
+            Recipes = new object[] { fish },
+        };
+        var component = new FishingStartComponent
+        {
+            Id = "MelvorBase:GlowingRift",
+            Locations = new[] { new FishPair { Key = spot.Location, Value = spot } },
+        };
+        var entity = new FakeEntity();
+        entity.Components["fishing"] = component;
+        var log = NewLog(out _);
+        Assert.True(LiveStop.TryStart(new FakeGame(new[] { entity }), Decision, "MelvorBase:GlowingRift", log));
+        Assert.Same(spot, component.CurrentLocation);
+        Assert.Same(fish, component.Selected);
+        Assert.True(component.Started);
+    }
+
+    [Fact]
+    public void FishingSpot_TryStartFalse_StillCountsWhenSelectionStartsIt()
+    {
+        var fish = new ActiveFish { Recipe = new IdBox { Id = "MelvorBase:GlowingRift" } };
+        var spot = new ActiveSpot
+        {
+            Location = new IdBox { Id = "MelvorBase:GlowingRift" },
+            Recipes = new object[] { fish },
+        };
+        var component = new FishingStartComponent
+        {
+            Id = "MelvorBase:GlowingRift",
+            Locations = new[] { new FishPair { Key = spot.Location, Value = spot } },
+            TryStartReturns = false,
+        };
+        var entity = new FakeEntity();
+        entity.Components["fishing"] = component;
+        var log = NewLog(out _);
+        Assert.True(LiveStop.TryStart(new FakeGame(new[] { entity }), Decision, "MelvorBase:GlowingRift", log));
+        Assert.True(component.Started);
+    }
+
+    [Fact]
+    public void Woodcutting_TryStartFalse_UsesStartCuttingTree()
+    {
+        var tree = new GatherNode { Id = "MelvorBase:TeakTree" };
+        var component = new GatherComponent { Id = "MelvorBase:TeakTree", Trees = new[] { tree } };
+        var entity = new FakeEntity();
+        entity.Components["wood"] = component;
+        var log = NewLog(out var path);
+        Assert.True(LiveStop.TryStart(new FakeGame(new[] { entity }), Decision, "MelvorBase:TeakTree", log));
+        Assert.True(component.IsStarted);
+        Assert.Contains("StartCuttingTree", File.ReadAllText(path), StringComparison.Ordinal);
+    }
+
+    sealed class IdBox
+    {
+        public string? Id { get; set; }
+    }
+
+    sealed class FishPair
+    {
+        public object? Key { get; set; }
+        public object? Value { get; set; }
+    }
+
+    sealed class ActiveSpot
+    {
+        public IdBox? Location { get; set; }
+        public object[] Recipes { get; set; } = Array.Empty<object>();
+    }
+
+    sealed class ActiveFish
+    {
+        public IdBox? Recipe { get; set; }
+    }
+
+    sealed class GatherNode
+    {
+        public string? Id { get; set; }
+    }
+
+    sealed class GatherComponent : ActionComponent
+    {
+        public string? Id { get; set; }
+        public GatherNode[] Trees { get; set; } = Array.Empty<GatherNode>();
+        public bool IsStarted { get; private set; }
+        public GatherNode? CurrentDescription { get; private set; }
+
+        public void SelectTree(GatherNode tree) { }
+
+        public void StartCuttingTree(GatherNode tree)
+        {
+            IsStarted = true;
+            CurrentDescription = tree;
+        }
+
+        public bool TryStart() => false;
+    }
+
+    sealed class FishingStartComponent : ActionComponent
+    {
+        public string? Id { get; set; }
+        public object? Locations { get; set; }
+        public object? CurrentLocation { get; private set; }
+        public object? Selected { get; private set; }
+        public bool Started { get; private set; }
+        public bool IsStarted => Started;
+        public IdBox? CurrentDescription { get; private set; }
+        public bool TryStartReturns { get; set; } = true;
+
+        public void SetCurrentLocation(ActiveSpot spot) => CurrentLocation = spot;
+
+        public void SelectRecipe(ActiveFish fish)
+        {
+            Selected = fish;
+            Started = true;
+            CurrentDescription = fish.Recipe;
+        }
+
+        public bool TryStart() => TryStartReturns;
+    }
+
     static object GameWith(FakeActionComponent component)
     {
         var entity = component.Entity ?? new FakeEntity();
@@ -1007,7 +1256,7 @@ public sealed class CascadeStateTests
     [Fact]
     public void NoSkillSelected_NextLevelHasNoOptions()
     {
-        var state = CascadeState.Compute(Tree(), new[] { -1, -1, -1, -1 });
+        var state = CascadeState.Compute(Tree(), new CatalogNode?[] { null, null, null, null });
         Assert.True(state.LevelVisible[0]);
         Assert.False(state.LevelVisible[1]);
         Assert.False(state.AddEnabled);
@@ -1017,7 +1266,8 @@ public sealed class CascadeStateTests
     [Fact]
     public void SkillSelected_NextLevelVisible_ButNoLeafYet()
     {
-        var state = CascadeState.Compute(Tree(), new[] { 0, -1, -1, -1 });
+        var tree = Tree();
+        var state = CascadeState.Compute(tree, new CatalogNode?[] { tree[0], null, null, null });
         Assert.True(state.LevelVisible[0]);
         Assert.True(state.LevelVisible[1]);
         Assert.False(state.AddEnabled);
@@ -1027,7 +1277,8 @@ public sealed class CascadeStateTests
     [Fact]
     public void LeafSelected_AddEnabled()
     {
-        var state = CascadeState.Compute(Tree(), new[] { 0, 0, 0, -1 });
+        var tree = Tree();
+        var state = CascadeState.Compute(tree, new CatalogNode?[] { tree[0], tree[0].Children[0], tree[0].Children[0].Children[0], null });
         Assert.True(state.AddEnabled);
         Assert.Equal("shallow-pools", state.SelectedLeaf!.Id);
     }
@@ -1035,7 +1286,8 @@ public sealed class CascadeStateTests
     [Fact]
     public void ShallowSkill_LeafAtSecondLevel_AddEnabled()
     {
-        var state = CascadeState.Compute(Tree(), new[] { 1, 0, -1, -1 });
+        var tree = Tree();
+        var state = CascadeState.Compute(tree, new CatalogNode?[] { tree[1], tree[1].Children[0], null, null });
         Assert.True(state.AddEnabled);
         Assert.Equal("normal-tree", state.SelectedLeaf!.Id);
         Assert.False(state.LevelVisible[2]);
@@ -1044,8 +1296,540 @@ public sealed class CascadeStateTests
     [Fact]
     public void GroupSelectedAtDeepLevel_AddDisabled()
     {
-        var state = CascadeState.Compute(Tree(), new[] { 0, 0, -1, -1 });
+        var tree = Tree();
+        var state = CascadeState.Compute(tree, new CatalogNode?[] { tree[0], tree[0].Children[0], null, null });
         Assert.False(state.AddEnabled);
         Assert.Null(state.SelectedLeaf);
+    }
+}
+
+public sealed class CatalogLevelTests
+{
+    [Fact]
+    public void WriteRead_RoundTripsLevel()
+    {
+        var root = Directory.CreateTempSubdirectory("melvor-catalog-level");
+        try
+        {
+            var path = Path.Combine(root.FullName, "catalog.json");
+            var catalog = new[]
+            {
+                new CatalogNode
+                {
+                    Id = "fishing", Name = "钓鱼", Level = 15,
+                    Children =
+                    {
+                        new CatalogNode
+                        {
+                            Id = "shallows", Name = "浅滩", Level = 20,
+                            Children = { CatalogNode.Leaf("shallow-pools", "浅水潭") },
+                        },
+                    },
+                },
+                new CatalogNode { Id = "woodcutting", Name = "伐木" },
+            };
+            CatalogStore.Write(path, catalog);
+            var read = CatalogStore.Read(path);
+            Assert.NotNull(read);
+            Assert.Equal(15, read![0].Level);
+            Assert.Equal(20, read[0].Children[0].Level);
+            Assert.Null(read[0].Children[0].Children[0].Level);
+            Assert.Null(read[1].Level);
+        }
+        finally
+        {
+            root.Delete(true);
+        }
+    }
+
+    [Fact]
+    public void NullLevel_NotSerialized()
+    {
+        var root = Directory.CreateTempSubdirectory("melvor-catalog-level");
+        try
+        {
+            var path = Path.Combine(root.FullName, "catalog.json");
+            CatalogStore.Write(path, new[] { new CatalogNode { Id = "woodcutting", Name = "伐木", Children = { CatalogNode.Leaf("normal-tree", "普通树") } } });
+            var json = File.ReadAllText(path);
+            Assert.DoesNotContain("level", json, StringComparison.OrdinalIgnoreCase);
+        }
+        finally
+        {
+            root.Delete(true);
+        }
+    }
+
+    [Fact]
+    public void Level_Serialized()
+    {
+        var root = Directory.CreateTempSubdirectory("melvor-catalog-level");
+        try
+        {
+            var path = Path.Combine(root.FullName, "catalog.json");
+            CatalogStore.Write(path, new[] { new CatalogNode { Id = "fishing", Name = "钓鱼", Level = 15 } });
+            var json = File.ReadAllText(path);
+            Assert.Contains("\"level\": 15", json, StringComparison.Ordinal);
+        }
+        finally
+        {
+            root.Delete(true);
+        }
+    }
+
+    [Fact]
+    public void OldFile_WithoutLevel_ReadsAsNull()
+    {
+        var root = Directory.CreateTempSubdirectory("melvor-catalog-level");
+        try
+        {
+            var path = Path.Combine(root.FullName, "catalog.json");
+            File.WriteAllText(path, """{"skills":[{"id":"fishing","name":"钓鱼","children":[]}]}""");
+            var read = CatalogStore.Read(path);
+            Assert.NotNull(read);
+            Assert.Single(read!);
+            Assert.Null(read[0].Level);
+        }
+        finally
+        {
+            root.Delete(true);
+        }
+    }
+}
+
+public sealed class ExperienceExtractionTests
+{
+    sealed class FakeRecipe
+    {
+        public FakeRequirements? Requirements { get; set; }
+    }
+
+    sealed class FakeRequirements
+    {
+        public List<object> Conditions { get; set; } = new();
+    }
+
+    sealed class FakeExperienceCondition
+    {
+        public int Experience { get; set; }
+    }
+
+    sealed class FakeOtherCondition
+    {
+    }
+
+    [Fact]
+    public void ExperienceCondition_ReturnsExperience()
+    {
+        var recipe = new FakeRecipe
+        {
+            Requirements = new FakeRequirements
+            {
+                Conditions =
+                {
+                    new FakeOtherCondition(),
+                    new FakeExperienceCondition { Experience = 500 },
+                },
+            },
+        };
+        Assert.Equal(500, LiveWorld.ExperienceOf(recipe));
+    }
+
+    [Fact]
+    public void NoExperienceCondition_ReturnsNull()
+    {
+        var recipe = new FakeRecipe
+        {
+            Requirements = new FakeRequirements { Conditions = { new FakeOtherCondition() } },
+        };
+        Assert.Null(LiveWorld.ExperienceOf(recipe));
+    }
+
+    [Fact]
+    public void MissingRequirements_ReturnsNull()
+    {
+        Assert.Null(LiveWorld.ExperienceOf(new FakeRecipe()));
+    }
+
+    [Fact]
+    public void ZeroExperience_ReturnsNull()
+    {
+        var recipe = new FakeRecipe
+        {
+            Requirements = new FakeRequirements { Conditions = { new FakeExperienceCondition() } },
+        };
+        Assert.Null(LiveWorld.ExperienceOf(recipe));
+    }
+}
+
+public sealed class CatalogSortTests
+{
+    [Fact]
+    public void ByLevel_OrdersAscending_NullLast_Stable()
+    {
+        var nodes = new[]
+        {
+            new CatalogNode { Id = "b", Name = "b", Level = 20 },
+            new CatalogNode { Id = "n1", Name = "n1" },
+            new CatalogNode { Id = "a", Name = "a", Level = 10 },
+            new CatalogNode { Id = "c", Name = "c", Level = 20 },
+            new CatalogNode { Id = "n2", Name = "n2" },
+        };
+        var sorted = CatalogSort.ByLevel(nodes).Select(node => node.Id).ToArray();
+        Assert.Equal(new[] { "a", "b", "c", "n1", "n2" }, sorted);
+    }
+
+    [Fact]
+    public void ByLevel_Empty_ReturnsEmpty()
+    {
+        Assert.Empty(CatalogSort.ByLevel(Array.Empty<CatalogNode>()));
+    }
+}
+
+public sealed class ProgressTests
+{
+    [Fact]
+    public void CraftCount_WritesFiveOfTwenty()
+    {
+        var stat = new RocksHitStatistic { Value = 100 };
+        var sample = CaptureCount(stat, 20);
+        stat.Value = 105;
+        var progress = LiveProgress.Measure(StopKind.CraftCount, sample);
+        Assert.NotNull(progress);
+        Assert.Equal(5, progress.Done);
+        Assert.Equal(20, progress.Target);
+        var path = WriteProgress(progress);
+        try
+        {
+            var json = File.ReadAllText(path);
+            Assert.Contains("\"done\": 5", json, StringComparison.Ordinal);
+            Assert.Contains("\"target\": 20", json, StringComparison.Ordinal);
+            Assert.Equal(5, ProgressStore.Read(path)!.Done);
+            Assert.Equal(20, ProgressStore.Read(path)!.Target);
+        }
+        finally
+        {
+            Directory.Delete(Path.GetDirectoryName(path)!, true);
+        }
+    }
+
+    [Fact]
+    public void MiningCraftCount_Reached_EndsItem_AndQueueStartsNext()
+    {
+        var stat = new RocksHitStatistic { Value = 0 };
+        var sample = CaptureCount(stat, 20);
+        stat.Value = 20;
+        var progress = LiveProgress.Measure(StopKind.CraftCount, sample);
+        Assert.True(ProgressMath.ShouldForceStop(false, progress));
+
+        var loop = new QueueLoop(true);
+        var plan = new QueuePlan
+        {
+            Started = true,
+            Items =
+            {
+                new PlanItem { ActionId = "tin", Stop = new StopSpec { Kind = StopKind.CraftCount, Count = 20 } },
+                new PlanItem { ActionId = "copper", Stop = new StopSpec { Kind = StopKind.CraftCount, Count = 5 } },
+            },
+        };
+        Assert.Equal("tin", loop.Tick(new LoopView { SaveLoaded = true, ProcessAlive = true }, plan).ActionId);
+        var next = loop.Tick(new LoopView { SaveLoaded = true, ProcessAlive = true, ConditionMet = true, ActionStopped = true }, plan);
+        Assert.Equal(1, plan.Index);
+        Assert.Equal("copper", next.ActionId);
+    }
+
+    [Fact]
+    public void CraftCount_Reached_StopsEvenWhenGameAlsoHasACondition()
+    {
+        var progress = new TaskProgress { Done = 20, Target = 20 };
+        Assert.True(ProgressMath.ShouldForceStop(true, progress));
+        Assert.True(ProgressMath.ShouldForceStop(false, progress));
+        Assert.False(ProgressMath.ShouldForceStop(false, null));
+    }
+
+    [Fact]
+    public void CompletionEvent_WritesPercentAndReachesTarget()
+    {
+        var component = new CountingAction { Id = "MelvorBase:Glowfin" };
+        var entity = new FakeEntity();
+        entity.Components["action"] = component;
+        var sample = LiveProgress.Capture(new FakeGame(new[] { entity }), "MelvorBase:Glowfin", new StopSpec { Kind = StopKind.CraftCount, Count = 10 });
+        var started = LiveProgress.Measure(StopKind.CraftCount, sample);
+        Assert.Equal(0, started!.Done);
+        Assert.Equal(10, started.Target);
+        Assert.Equal("0%", ProgressMath.PercentLabel(started));
+        component.Fire();
+        component.Fire();
+        var progress = LiveProgress.Measure(StopKind.CraftCount, sample);
+        Assert.Equal(2, progress!.Done);
+        Assert.Equal("20%", ProgressMath.PercentLabel(progress));
+        for (var i = 0; i < 8; i++)
+            component.Fire();
+        var done = LiveProgress.Measure(StopKind.CraftCount, sample);
+        Assert.True(ProgressMath.ShouldForceStop(true, done));
+    }
+
+    [Fact]
+    public void NoReadableCount_DoesNotPretendDone()
+    {
+        var bag = new StatList { SimpleStatistics = new object[] { new TimeSpentStatistic { Value = 50 } } };
+        var action = new FakeActionComponent { Id = "tin" };
+        var entity = new FakeEntity();
+        entity.Components["action"] = action;
+        entity.Components["stats"] = bag;
+        var sample = LiveProgress.Capture(new FakeGame(new[] { entity }), "tin", new StopSpec { Kind = StopKind.CraftCount, Count = 20 });
+        Assert.Null(sample.CountBaseline);
+        Assert.Null(LiveProgress.Measure(StopKind.CraftCount, sample));
+    }
+
+    [Fact]
+    public void Level_WritesCurrentOverTarget()
+    {
+        var xp = new ExperienceProbe { Level = 40 };
+        var entity = new FakeEntity { Id = "MelvorBase:Mining" };
+        entity.Components["xp"] = xp;
+        var sample = LiveProgress.Capture(new FakeGame(new[] { entity }), "rock", new StopSpec { Kind = StopKind.Level, SkillId = "MelvorBase:Mining", Level = 50 });
+        var progress = LiveProgress.Measure(StopKind.Level, sample);
+        Assert.NotNull(progress);
+        Assert.Equal(40, progress.Done);
+        Assert.Equal(50, progress.Target);
+        var path = WriteProgress(progress);
+        try
+        {
+            var read = ProgressStore.Read(path);
+            Assert.Equal(40, read!.Done);
+            Assert.Equal(50, read.Target);
+        }
+        finally
+        {
+            Directory.Delete(Path.GetDirectoryName(path)!, true);
+        }
+    }
+
+    [Fact]
+    public void Exhaust_WritesConsumedOverStartingStock()
+    {
+        var item = new StockItem();
+        var bag = new StockBag { Amount = 100 };
+        var action = new StockAction
+        {
+            Id = "oak",
+            Inventory = bag,
+            Config = new StockConfig
+            {
+                Recipes = new[]
+                {
+                    new StockRecipe
+                    {
+                        Id = "oak",
+                        Ingredients = new StockIngredients { Items = new[] { new StockItemQty { Item = item } } },
+                    },
+                },
+            },
+        };
+        var entity = new FakeEntity();
+        entity.Components["action"] = action;
+        var sample = LiveProgress.Capture(new FakeGame(new[] { entity }), "oak", new StopSpec { Kind = StopKind.Exhaust });
+        Assert.Equal(100, sample.StockBaseline);
+        bag.Amount = 60;
+        var progress = LiveProgress.Measure(StopKind.Exhaust, sample);
+        Assert.NotNull(progress);
+        Assert.Equal(40, progress.Done);
+        Assert.Equal(100, progress.Target);
+        var path = WriteProgress(progress);
+        try
+        {
+            var read = ProgressStore.Read(path);
+            Assert.Equal(40, read!.Done);
+            Assert.Equal(100, read.Target);
+        }
+        finally
+        {
+            Directory.Delete(Path.GetDirectoryName(path)!, true);
+        }
+    }
+
+    [Fact]
+    public void BankFull_DoesNotWriteProgressFile()
+    {
+        var sample = LiveProgress.Capture(new FakeGame(Array.Empty<object>()), "x", new StopSpec { Kind = StopKind.BankFull });
+        Assert.Null(LiveProgress.Measure(StopKind.BankFull, sample));
+        var dir = Directory.CreateTempSubdirectory("melvor-progress");
+        var path = Path.Combine(dir.FullName, "progress.json");
+        try
+        {
+            ProgressStore.Write(path, new TaskProgress { Done = 1, Target = 2 });
+            ProgressStore.Publish(path, null);
+            Assert.False(File.Exists(path));
+        }
+        finally
+        {
+            dir.Delete(true);
+        }
+    }
+
+    [Fact]
+    public void FiveOfTwenty_Is25Percent_AndFollowsFileUpdates()
+    {
+        var dir = Directory.CreateTempSubdirectory("melvor-progress");
+        var path = Path.Combine(dir.FullName, "progress.json");
+        try
+        {
+            ProgressStore.Write(path, new TaskProgress { Done = 5, Target = 20 });
+            Assert.Equal(25, ProgressMath.Percent(ProgressStore.Read(path)));
+            Assert.Equal("25%", ProgressMath.PercentLabel(ProgressStore.Read(path)));
+            ProgressStore.Write(path, new TaskProgress { Done = 10, Target = 20 });
+            Assert.Equal("50%", ProgressMath.PercentLabel(ProgressStore.Read(path)));
+            File.Delete(path);
+            Assert.Null(ProgressMath.PercentLabel(ProgressStore.Read(path)));
+        }
+        finally
+        {
+            dir.Delete(true);
+        }
+    }
+
+    [Fact]
+    public void QueueForm_ReadsProgressEachRefresh()
+    {
+        var source = File.ReadAllText(Path.Combine(StartMemberTests.RepoRoot(), "MelvorQueueLauncher", "QueueForm.cs"));
+        Assert.Contains("progress.json", source, StringComparison.Ordinal);
+        Assert.Contains("PercentLabel", source, StringComparison.Ordinal);
+        Assert.Contains("RefreshProgress(false)", source, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void CookedStatistic_OnBaseList_CountsAndStopPercentFillsGap()
+    {
+        var cooked = new RecipesCookedStatistic { Value = 3 };
+        var stats = new CookingStatistics { SimpleStatistics = new List<SimpleStat> { cooked } };
+        var until = new UntilHost { StopCondition = new StopProbe { ProgressPercent = 0.5 } };
+        var action = new FakeActionComponent { Id = "MelvorBase:Glowfin" };
+        var entity = new FakeEntity();
+        entity.Components["action"] = action;
+        entity.Components["stats"] = stats;
+        entity.Components["until"] = until;
+        var sample = LiveProgress.Capture(new FakeGame(new[] { entity }), "MelvorBase:Glowfin", new StopSpec { Kind = StopKind.CraftCount, Count = 10 });
+        Assert.Equal(3, sample.CountBaseline);
+        cooked.Value = 8;
+        var progress = LiveProgress.Measure(StopKind.CraftCount, sample);
+        Assert.Equal(5, progress!.Done);
+        Assert.Equal(10, progress.Target);
+
+        var percentOnly = new ProgressSample { CountTarget = 10, StopHost = until };
+        var fromPercent = LiveProgress.Measure(StopKind.CraftCount, percentOnly);
+        Assert.Equal(5, fromPercent!.Done);
+        Assert.Equal(10, fromPercent.Target);
+    }
+
+    class SimpleStat
+    {
+        public double Value { get; set; }
+    }
+
+    sealed class RecipesCookedStatistic : SimpleStat
+    {
+    }
+
+    class StatHost
+    {
+        public List<SimpleStat> SimpleStatistics { get; set; } = new();
+    }
+
+    sealed class CookingStatistics : StatHost
+    {
+    }
+
+    sealed class StopProbe
+    {
+        public double ProgressPercent { get; set; }
+    }
+
+    sealed class UntilHost
+    {
+        public StopProbe? StopCondition { get; set; }
+    }
+
+    sealed class CountingAction : ActionComponent
+    {
+        public string? Id { get; set; }
+        public event EventHandler? RecipeCreated;
+
+        public void Fire() => RecipeCreated?.Invoke(this, EventArgs.Empty);
+    }
+
+    static ProgressSample CaptureCount(RocksHitStatistic stat, int target)
+    {
+        var bag = new StatList { SimpleStatistics = new object[] { stat } };
+        var action = new FakeActionComponent { Id = "tin" };
+        var entity = new FakeEntity();
+        entity.Components["action"] = action;
+        entity.Components["stats"] = bag;
+        return LiveProgress.Capture(new FakeGame(new[] { entity }), "tin", new StopSpec { Kind = StopKind.CraftCount, Count = target });
+    }
+
+    static string WriteProgress(TaskProgress progress)
+    {
+        var dir = Directory.CreateTempSubdirectory("melvor-progress");
+        var path = Path.Combine(dir.FullName, "progress.json");
+        ProgressStore.Write(path, progress);
+        return path;
+    }
+
+    sealed class StatList
+    {
+        public object[] SimpleStatistics { get; set; } = Array.Empty<object>();
+    }
+
+    sealed class RocksHitStatistic
+    {
+        public long Value { get; set; }
+    }
+
+    sealed class TimeSpentStatistic
+    {
+        public long Value { get; set; }
+    }
+
+    sealed class ExperienceProbe
+    {
+        public int Level { get; set; }
+    }
+
+    sealed class StockAction : ActionComponent
+    {
+        public string? Id { get; set; }
+        public object? Config { get; set; }
+        public object? Inventory { get; set; }
+    }
+
+    sealed class StockConfig
+    {
+        public StockRecipe[] Recipes { get; set; } = Array.Empty<StockRecipe>();
+    }
+
+    sealed class StockRecipe
+    {
+        public string? Id { get; set; }
+        public StockIngredients? Ingredients { get; set; }
+    }
+
+    sealed class StockIngredients
+    {
+        public StockItemQty[] Items { get; set; } = Array.Empty<StockItemQty>();
+    }
+
+    sealed class StockItemQty
+    {
+        public object? Item { get; set; }
+    }
+
+    sealed class StockItem
+    {
+    }
+
+    sealed class StockBag
+    {
+        public long Amount;
+        public long GetQuantity(object item) => Amount;
     }
 }

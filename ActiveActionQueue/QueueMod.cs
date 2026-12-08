@@ -112,7 +112,20 @@ sealed class QueueSession
     bool _loggedOfflineGap;
     bool _met;
     bool _stopped;
+    bool _ignoreOwnStop;
     bool _bankFullArmed;
+    string? _heldId;
+    DateTime _heldStamp;
+    string? _armingId;
+    bool _heldHandOk;
+    bool _progressArmed;
+    bool _progressGameOwns;
+    bool _progressFileShown;
+    bool _clearedStaleProgress;
+    StopKind _progressKind;
+    ProgressSample? _progressSample;
+    long? _progressDone;
+    long? _progressTarget;
 
     public QueueSession(string directory, ModLog log, StartMemberDecision start, bool driving)
     {
@@ -143,6 +156,11 @@ sealed class QueueSession
         try
         {
             Step();
+        }
+        catch (Exception ex) when (IsTransientIo(ex))
+        {
+            if (_frame % 60 == 0)
+                _log.Line(ex.GetType().Name + " 读计划失败，下帧再试");
         }
         catch (Exception ex)
         {
@@ -175,8 +193,10 @@ sealed class QueueSession
             if (_saveWasLoaded)
                 _loop.ResetCatalog();
             _saveWasLoaded = false;
+            _clearedStaleProgress = false;
             _met = false;
             _stopped = false;
+            DisarmProgress(true);
             var idle = _loop.Tick(new LoopView { SaveLoaded = false, ProcessAlive = true }, new QueuePlan());
             if (idle.Start)
                 _log.Line("调度在存档未加载时要开始，停止驱动");
@@ -194,7 +214,25 @@ sealed class QueueSession
             _met = true;
 
         var planPath = Path.Combine(_directory, "plans.json");
+        var stamp = File.Exists(planPath) ? File.GetLastWriteTimeUtc(planPath) : DateTime.MinValue;
         var plan = PlanStore.Read(planPath) ?? new QueuePlan();
+        if (_armingId != null && game != null && LiveWorld.CurrentRunning(game, _armingId))
+        {
+            _armingId = null;
+            _stopped = false;
+        }
+        if (_heldId != null && game != null && CurrentId(plan) == _heldId && LiveWorld.CurrentRunning(game, _heldId))
+        {
+            _log.Line("动作已经在跑，当作开始成功 " + _heldId);
+            NoteRunning(game, plan, _heldHandOk);
+        }
+        else if (_heldId != null && stamp != _heldStamp)
+        {
+            _loop.CancelArm();
+            _heldId = null;
+            _met = false;
+            _log.Line("计划文件更新，再试");
+        }
         var view = new LoopView
         {
             SaveLoaded = true,
@@ -230,6 +268,7 @@ sealed class QueueSession
             _met = false;
             _stopped = false;
             _bankFullArmed = false;
+            DisarmProgress(true);
         }
 
         if (outcome.WriteCatalog && game != null)
@@ -238,32 +277,74 @@ sealed class QueueSession
             CatalogStore.Write(Path.Combine(_directory, "catalog.json"), skills);
         }
 
+        if (!_clearedStaleProgress)
+        {
+            _clearedStaleProgress = true;
+            ProgressStore.Clear(ProgressPath());
+        }
+
+        if (outcome.Replace)
+        {
+            _ignoreOwnStop = true;
+            LiveStop.ClearLevelWatch();
+            DisarmProgress(true);
+        }
+
+        var progressStop = ConsumeProgressStop(game);
+        if (progressStop || LiveStop.LevelReached(game))
+        {
+            if (progressStop)
+                _log.Line("进度到了，停止当前动作");
+            _met = true;
+            LiveWorld.ForceStopCurrent(game);
+            MarkStopped();
+            LiveStop.ClearLevelWatch();
+        }
+
         if (outcome.Start && outcome.ActionId != null && outcome.Stop != null && game != null)
         {
+            _armingId = outcome.ActionId;
             var handOk = LiveStop.TryHand(game, outcome.ActionId, outcome.Stop, MarkMet, _log);
             if (!handOk)
+                _log.Line("设停止条件失败，仍切换动作");
+            var carriedOver = outcome.Stop.Kind == StopKind.CraftCount;
+            if (!carriedOver && (LiveWorld.IsConditionAlreadyMet(game) || LiveStop.LevelReached(game)))
             {
-                _log.Line("设停止条件失败");
-                _loop.CancelArm();
-                _loop.Halt();
+                LiveWorld.ForceStopCurrent(game);
+                MarkMet(true);
+                MarkStopped();
+                LiveStop.ClearLevelWatch();
             }
-            else
+            else if (!LiveStop.TryStart(game, _start, outcome.ActionId, _log))
             {
-                if (LiveWorld.IsConditionAlreadyMet(game))
+                if (LiveWorld.CurrentRunning(game, outcome.ActionId))
                 {
-                    LiveWorld.ForceStopCurrent(game);
-                    MarkStopped();
-                }
-                else if (!LiveStop.TryStart(game, _start, outcome.ActionId, _log))
-                {
-                    _loop.CancelArm();
-                    _loop.Halt();
+                    _log.Line("TryStart 返回 false，但动作已经在跑");
+                    NoteRunning(game, plan, handOk);
                 }
                 else
                 {
-                    LiveStop.WatchStopped(game, outcome.ActionId, MarkStopped, _log);
-                    _bankFullArmed = outcome.Stop.Kind == StopKind.BankFull;
+                    _armingId = null;
+                    _met = false;
+                    _heldId = outcome.ActionId;
+                    _heldHandOk = handOk;
+                    _heldStamp = File.Exists(planPath) ? File.GetLastWriteTimeUtc(planPath) : DateTime.MinValue;
+                    var why = LiveStop.LastStartMissingMaterials ? "材料不够，游戏拒绝开始这项，没有切换。" : "游戏拒绝开始这项，没有切换。";
+                    File.WriteAllText(Path.Combine(_directory, "status.txt"), why);
+                    _log.Line("TryStart 返回 false，点开始会再试 " + outcome.ActionId);
                 }
+            }
+            else
+            {
+                var statusPath = Path.Combine(_directory, "status.txt");
+                if (File.Exists(statusPath))
+                    File.Delete(statusPath);
+                LiveStop.WatchStopped(game, outcome.ActionId, MarkStopped, _log);
+                _bankFullArmed = outcome.Stop.Kind == StopKind.BankFull;
+                var owned = handOk;
+                if (outcome.Stop.Kind is StopKind.CraftCount or StopKind.Exhaust)
+                    owned = LiveStop.TryHand(game, outcome.ActionId, outcome.Stop, MarkMet, _log);
+                ArmProgress(game, outcome.ActionId, outcome.Stop, owned && !LiveStop.LevelWatching);
             }
         }
 
@@ -279,16 +360,99 @@ sealed class QueueSession
     internal static bool ShouldFindGame(int frame, bool saveWasLoaded)
         => frame % (saveWasLoaded ? FindIntervalAfterLoad : FindIntervalStartup) == 0;
 
+    internal static bool IsTransientIo(Exception ex)
+        => ex is IOException or UnauthorizedAccessException;
+
     void MarkMet(bool met)
     {
         if (met)
             _met = true;
     }
 
-    void MarkStopped() => _stopped = true;
+    void MarkStopped()
+    {
+        if (_armingId != null)
+            return;
+        if (_ignoreOwnStop)
+        {
+            _ignoreOwnStop = false;
+            return;
+        }
+
+        _stopped = true;
+    }
 
     static string CurrentId(QueuePlan plan)
         => plan.Index >= 0 && plan.Index < plan.Items.Count ? plan.Items[plan.Index].ActionId : "";
+
+    void NoteRunning(object game, QueuePlan plan, bool handOk)
+    {
+        var statusPath = Path.Combine(_directory, "status.txt");
+        if (File.Exists(statusPath))
+            File.Delete(statusPath);
+        var actionId = CurrentId(plan);
+        if (actionId.Length > 0 && plan.Index >= 0 && plan.Index < plan.Items.Count)
+        {
+            LiveStop.WatchStopped(game, actionId, MarkStopped, _log);
+            if (!_progressArmed)
+                ArmProgress(game, actionId, plan.Items[plan.Index].Stop, handOk);
+        }
+
+        _heldId = null;
+    }
+
+    string ProgressPath() => Path.Combine(_directory, "progress.json");
+
+    void ArmProgress(object game, string actionId, StopSpec stop, bool handOk)
+    {
+        _progressArmed = true;
+        _progressGameOwns = handOk && !LiveStop.LevelWatching;
+        _progressKind = stop.Kind;
+        _progressSample = LiveProgress.Capture(game, actionId, stop);
+        _log.Line("进度 " + stop.Kind + " owns=" + _progressGameOwns + " base=" + (_progressSample.CountBaseline?.ToString() ?? _progressSample.StockBaseline?.ToString() ?? "-") + " event=" + (_progressSample.Counter == null ? "none" : "on"));
+        PublishProgress(LiveProgress.Measure(_progressKind, _progressSample));
+    }
+
+    bool ConsumeProgressStop(object? game)
+    {
+        if (!_progressArmed || _progressSample == null || game == null)
+            return false;
+        var progress = LiveProgress.Measure(_progressKind, _progressSample);
+        PublishProgress(progress);
+        if (!ProgressMath.ShouldForceStop(_progressGameOwns, progress))
+            return false;
+        DisarmProgress(false);
+        return true;
+    }
+
+    void DisarmProgress(bool clearFile)
+    {
+        _progressArmed = false;
+        _progressSample = null;
+        if (clearFile)
+            PublishProgress(null);
+    }
+
+    void PublishProgress(TaskProgress? progress)
+    {
+        var path = ProgressPath();
+        if (progress == null)
+        {
+            if (_progressFileShown)
+                ProgressStore.Clear(path);
+            _progressFileShown = false;
+            _progressDone = null;
+            _progressTarget = null;
+            return;
+        }
+
+        if (_progressFileShown && _progressDone == progress.Done && _progressTarget == progress.Target)
+            return;
+        ProgressStore.Write(path, progress);
+        _progressFileShown = true;
+        _progressDone = progress.Done;
+        _progressTarget = progress.Target;
+    }
 }
 
 static class LiveWorld
@@ -582,7 +746,7 @@ static class LiveWorld
                 var name = DisplayNameOf(target);
                 if (string.IsNullOrEmpty(name) && maps.IdToName.TryGetValue(id, out var mappedName))
                     name = mappedName;
-                parent.Children.Add(CatalogNode.Leaf(id, name));
+                parent.Children.Add(new CatalogNode { Id = id, Name = name, Level = LevelOf(target) });
             }
         }
     }
@@ -766,15 +930,83 @@ static class LiveWorld
             return;
         if (!seen.Add(id))
             return;
-        leaves.Add(CatalogNode.Leaf(id, DisplayNameOf(item)));
+        leaves.Add(new CatalogNode { Id = id, Name = DisplayNameOf(item), Level = LevelOf(item) });
+    }
+
+    internal static int? LevelOf(object recipe)
+    {
+        var xp = ExperienceOf(recipe);
+        if (xp == null)
+            return null;
+        try
+        {
+            var asm = AppDomain.CurrentDomain.GetAssemblies().FirstOrDefault(a => a.GetName().Name == "GamesByMalcs.Melvor2");
+            var tableType = asm?.GetTypes().FirstOrDefault(t => t.Name == "StandardExperienceTable");
+            var table = tableType?.GetProperty("Default", BindingFlags.Public | BindingFlags.Static)?.GetValue(null);
+            var level = table?.GetType().GetMethod("GetLevelFromXp")?.Invoke(table, new object[] { xp.Value });
+            return level is int lv ? lv : null;
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+    }
+
+    internal static int? ExperienceOf(object recipe)
+    {
+        try
+        {
+            var requirements = recipe.GetType().GetProperty("Requirements")?.GetValue(recipe);
+            var conditions = requirements?.GetType().GetProperty("Conditions")?.GetValue(requirements);
+            if (conditions is not System.Collections.IEnumerable seq || conditions is string)
+                return null;
+            foreach (var condition in seq)
+            {
+                if (condition == null || !condition.GetType().Name.Contains("ExperienceCondition", StringComparison.Ordinal))
+                    continue;
+                var xp = condition.GetType().GetProperty("Experience")?.GetValue(condition);
+                return xp is int experience && experience > 0 ? experience : null;
+            }
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+
+        return null;
     }
 }
 
 
 static class LiveStop
 {
+    static string? _watchSkill;
+    static int _watchLevel;
+
+    public static void ArmLevelWatch(string skillId, int level)
+    {
+        _watchSkill = skillId;
+        _watchLevel = level;
+    }
+
+    public static void ClearLevelWatch()
+    {
+        _watchSkill = null;
+    }
+
+    internal static bool LevelWatching => _watchSkill != null;
+
+    public static bool LevelReached(object? game)
+    {
+        if (_watchSkill == null || game == null)
+            return false;
+        var experience = FindExperience(game, _watchSkill);
+        return experience?.GetType().GetProperty("Level")?.GetValue(experience) is int level && level >= _watchLevel;
+    }
+
     public static bool TryHand(object game, string actionId, StopSpec stop, Action<bool> onMet, ModLog log)
     {
+        ClearLevelWatch();
         if (stop.Kind == StopKind.BankFull)
             return SetBankFull(log);
         var option = MakeStopOption(game, actionId, stop, log);
@@ -787,11 +1019,28 @@ static class LiveStop
         log.Line("TryHand setStopFromOption=" + (method == null ? "null" : method.ToString()));
         if (component == null || method == null)
         {
+            if (stop.Kind == StopKind.Level && stop.SkillId != null && stop.Level != null)
+            {
+                ArmLevelWatch(stop.SkillId, stop.Level.Value);
+                log.Line("TryHand 这个技能没有停止组件，改由插件看等级 " + stop.SkillId + " " + stop.Level.Value);
+                return true;
+            }
+
             log.Line("SetStopFromOption 对不上，失败");
             return false;
         }
 
-        method.Invoke(component, new[] { option });
+        ClearLevelWatch();
+
+        try
+        {
+            method.Invoke(component, new[] { option });
+        }
+        catch (Exception ex)
+        {
+            log.Line("TryHand invoke " + ex.GetType().Name + " " + (ex.InnerException?.Message ?? ex.Message));
+            return false;
+        }
         var cond = component.GetType().GetProperty("StopCondition")?.GetValue(component);
         log.Line("TryHand stopCondition=" + (cond?.GetType().FullName ?? "null"));
         if (cond != null)
@@ -811,12 +1060,21 @@ static class LiveStop
                 }
             }
         }
+        if (cond == null)
+        {
+            log.Line("TryHand 停止条件是空的，失败");
+            return false;
+        }
+
         WatchMet(component, onMet);
         return true;
     }
 
+    internal static bool LastStartMissingMaterials { get; private set; }
+
     public static bool TryStart(object game, StartMemberDecision decision, string actionId, ModLog log)
     {
+        LastStartMissingMaterials = false;
         if (!decision.MayCall || decision.Signature == null || !StartMemberGate.AllowsCall(decision, decision.Signature))
             return false;
         foreach (var entity in EnumerateEntities(game))
@@ -833,6 +1091,12 @@ static class LiveStop
                 return false;
             }
 
+            if (FishingDescribes(component, actionId))
+            {
+                log.Line("TS 已经在做这项");
+                return true;
+            }
+
             var stopMethod = component.GetType().GetMethod("TryStop", BindingFlags.Public | BindingFlags.Instance);
             if (stopMethod != null && stopMethod.GetParameters().Length == 1)
             {
@@ -842,6 +1106,7 @@ static class LiveStop
 
             var recipe = FindRecipe(component, actionId);
             object? selectArg = recipe;
+            bool? canMake = null;
             var activeRecipes = component.GetType().GetProperty("ActiveRecipes")?.GetValue(component) as System.Collections.IEnumerable;
             if (activeRecipes != null)
             {
@@ -865,7 +1130,11 @@ static class LiveStop
                         }
                     }
                     if (keyId == actionId)
+                    {
                         selectArg = val;
+                        if (reqMet != null && val != null && canCreate != null && canCreate.GetParameters().Length == 1 && canCreate.GetParameters()[0].ParameterType.IsInstanceOfType(val))
+                            canMake = canCreate.Invoke(component, new[] { val }) is true;
+                    }
                 }
                 log.Line("TS metRecipes=" + string.Join(",", metList.Take(20)));
             }
@@ -874,6 +1143,12 @@ static class LiveStop
                 log.Line("TS activeRecipes=null");
             }
             log.Line("TS selectArg=" + (selectArg?.GetType().Name ?? "null"));
+            if (canMake == false)
+            {
+                LastStartMissingMaterials = true;
+                log.Line("材料不够，不能做 " + actionId);
+                return false;
+            }
 
             if (selectArg != null)
             {
@@ -959,7 +1234,24 @@ static class LiveStop
             var arCount = component.GetType().GetProperty("ActiveRecipes")?.GetValue(component) as System.Collections.ICollection;
             log.Line("TS arCount=" + (arCount?.Count.ToString() ?? "?"));
 
+            SelectGatheringTarget(component, actionId, log);
+            StopWhateverIsRunning(game, log);
+            var fishing = TryStartFishing(component, actionId, log, () => method.Invoke(component, Array.Empty<object?>()) is true);
+            if (fishing != null)
+            {
+                if (fishing == false)
+                {
+                    log.Line("TryStart 返回 false，失败");
+                    return false;
+                }
+
+                log.Line("开始主动作 " + actionId);
+                return true;
+            }
+
             var started = method.Invoke(component, Array.Empty<object?>()) is true;
+            if (!started && StartGathering(component, actionId, log, () => method.Invoke(component, Array.Empty<object?>()) is true))
+                started = true;
             if (!started)
             {
                 log.Line("TryStart 返回 false，失败");
@@ -1028,6 +1320,9 @@ static class LiveStop
         return null;
     }
 
+    internal static object? MatchingComponent(object entity, string actionId)
+        => FindActionComponent(entity, actionId);
+
     static object? FindActionComponent(object entity, string actionId, ModLog? log = null)
     {
         if (entity.GetType().GetProperty("Components")?.GetValue(entity) is not System.Collections.IDictionary components)
@@ -1093,8 +1388,270 @@ static class LiveStop
         var description = component.GetType().GetProperty("CurrentDescription")?.GetValue(component);
         if (description?.GetType().GetProperty("Id")?.GetValue(description) as string == actionId)
             return true;
-        return FindRecipe(component, actionId) != null;
+        return FindRecipe(component, actionId) != null || HasGatheringTarget(component, actionId);
     }
+
+    static void StopWhateverIsRunning(object game, ModLog log)
+    {
+        var manager = game.GetType().GetProperty("ActionManager")?.GetValue(game);
+        var stop = manager?.GetType().GetMethod("TryStopActive", BindingFlags.Public | BindingFlags.Instance);
+        if (stop == null || stop.GetParameters().Length != 1)
+            return;
+        var stopped = stop.Invoke(manager, new object?[] { true });
+        log.Line("TS stopActive=" + (stopped?.ToString() ?? "null"));
+    }
+
+    static bool? TryStartFishing(object component, string actionId, ModLog log, Func<bool> tryStart)
+    {
+        var setLocation = component.GetType().GetMethods(BindingFlags.Public | BindingFlags.Instance)
+            .FirstOrDefault(method => method.Name == "SetCurrentLocation" && method.GetParameters().Length == 1);
+        if (setLocation == null)
+            return null;
+        var location = FindActiveLocation(component, actionId);
+        if (location != null && setLocation.GetParameters()[0].ParameterType.IsInstanceOfType(location))
+        {
+            try
+            {
+                setLocation.Invoke(component, new[] { location });
+                log.Line("TS fishingLocation=" + actionId);
+            }
+            catch (Exception ex)
+            {
+                log.Line("TS fishingLocationEx=" + ex.GetType().Name + " " + (ex.InnerException?.Message ?? ex.Message));
+            }
+        }
+
+        var recipes = FindActiveFishingRecipes(component, location, actionId);
+        if (location == null && recipes.Count == 0)
+            return null;
+        if (recipes.Count == 0)
+            return tryStart();
+        foreach (var recipe in recipes)
+        {
+            InvokeOne(component, "SelectRecipe", recipe, log, "TS fishingRecipe");
+            if (tryStart() || FishingDescribes(component, actionId))
+                return true;
+            InvokeOne(component, "StartFishingRecipe", recipe, log, "TS startFishing");
+            if (tryStart() || FishingDescribes(component, actionId))
+                return true;
+        }
+
+        return false;
+    }
+
+    static object? FindActiveLocation(object component, string actionId)
+    {
+        object? locations;
+        try
+        {
+            locations = component.GetType().GetProperty("Locations")?.GetValue(component);
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+
+        foreach (var (key, item) in Entries(locations))
+        {
+            if (IdOf(key) == actionId || IdOf(item) == actionId || IdOf(Prop(item, "Location")) == actionId)
+                return item;
+        }
+
+        return null;
+    }
+
+    static List<object> FindActiveFishingRecipes(object component, object? location, string actionId)
+    {
+        var found = new List<object>();
+        void Add(object? recipe)
+        {
+            if (recipe != null && !found.Contains(recipe))
+                found.Add(recipe);
+        }
+
+        var locationIsTarget = location != null && (IdOf(location) == actionId || IdOf(Prop(location, "Location")) == actionId);
+        if (location != null)
+        {
+            var selected = Prop(location, "SelectedRecipe");
+            if (selected != null && (locationIsTarget || FishingRecipeMatches(selected, actionId)))
+                Add(selected);
+            foreach (var (_, item) in Entries(Prop(location, "Recipes")))
+            {
+                if (locationIsTarget || FishingRecipeMatches(item, actionId))
+                    Add(item);
+            }
+        }
+
+        foreach (var (key, item) in Entries(Prop(component, "Recipes")))
+        {
+            if (IdOf(key) == actionId || FishingRecipeMatches(item, actionId))
+                Add(item);
+        }
+
+        return found;
+    }
+
+    static bool FishingDescribes(object component, string actionId)
+    {
+        if (component.GetType().GetProperty("IsStarted")?.GetValue(component) is not true)
+            return false;
+        var description = component.GetType().GetProperty("CurrentDescription")?.GetValue(component);
+        return IdOf(description) == actionId || IdOf(Prop(description, "Recipe")) == actionId;
+    }
+
+    static bool FishingRecipeMatches(object recipe, string actionId)
+    {
+        if (IdOf(recipe) == actionId || IdOf(Prop(recipe, "Recipe")) == actionId || IdOf(Prop(recipe, "Location")) == actionId)
+            return true;
+        var activeLocation = Prop(recipe, "ActiveLocation");
+        return IdOf(activeLocation) == actionId || IdOf(Prop(activeLocation, "Location")) == actionId;
+    }
+
+    static void InvokeOne(object target, string methodName, object arg, ModLog log, string label, bool includeNonPublic = false)
+    {
+        var flags = BindingFlags.Public | BindingFlags.Instance | BindingFlags.DeclaredOnly;
+        if (includeNonPublic)
+            flags |= BindingFlags.NonPublic;
+        System.Reflection.MethodInfo? method = null;
+        for (var type = target.GetType(); method == null && type != null; type = type.BaseType)
+        {
+            method = type.GetMethods(flags)
+                .FirstOrDefault(candidate => candidate.Name == methodName && candidate.GetParameters().Length == 1 && candidate.GetParameters()[0].ParameterType.IsInstanceOfType(arg));
+        }
+        if (method == null)
+        {
+            log.Line(label + "=no-method");
+            return;
+        }
+
+        try
+        {
+            method.Invoke(target, new[] { arg });
+            log.Line(label + "=" + (IdOf(arg) ?? IdOf(Prop(arg, "Recipe")) ?? arg.GetType().Name));
+        }
+        catch (Exception ex)
+        {
+            log.Line(label + "Ex=" + ex.GetType().Name + " " + (ex.InnerException?.Message ?? ex.Message));
+        }
+    }
+
+    static object? Prop(object? target, string name)
+    {
+        if (target == null)
+            return null;
+        try
+        {
+            return target.GetType().GetProperty(name)?.GetValue(target);
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+    }
+
+    static IEnumerable<(object? Key, object Item)> Entries(object? collection)
+    {
+        if (collection is not System.Collections.IEnumerable list || collection is string)
+            yield break;
+        foreach (var entry in list)
+        {
+            if (entry == null)
+                continue;
+            var keyProp = entry.GetType().GetProperty("Key");
+            var valueProp = entry.GetType().GetProperty("Value");
+            if (keyProp != null && valueProp != null)
+            {
+                var value = valueProp.GetValue(entry);
+                if (value != null)
+                    yield return (keyProp.GetValue(entry), value);
+                continue;
+            }
+
+            yield return (null, entry);
+        }
+    }
+
+    static bool StartGathering(object component, string actionId, ModLog log, Func<bool> tryStart)
+    {
+        foreach (var (propertyName, methodName) in new[] { ("Trees", "StartCuttingTree"), ("Rocks", "StartMiningRock") })
+        {
+            var target = FindGatheringTarget(component, propertyName, actionId);
+            if (target == null)
+                continue;
+            var category = Prop(target, "Category");
+            var selectedCategory = component.GetType().GetProperty("SelectedCategory");
+            if (category != null && selectedCategory?.CanWrite == true && selectedCategory.PropertyType.IsInstanceOfType(category))
+            {
+                selectedCategory.SetValue(component, category);
+                log.Line("TS category=" + (IdOf(category) ?? category.GetType().Name));
+            }
+
+            InvokeOne(component, propertyName == "Trees" ? "SelectTree" : "SelectRock", target, log, "TS reselect");
+            InvokeOne(component, methodName, target, log, "TS " + methodName, includeNonPublic: true);
+            log.Line("TS canStart=" + CanStart(component) + " selected=" + (IdOf(Prop(component, "SelectedTree") ?? Prop(component, "SelectedRock")) ?? "?") + " cutting=" + (IdOf(Prop(component, "CuttingTree") ?? Prop(component, "CurrentRock")) ?? "?"));
+            if (tryStart() || FishingDescribes(component, actionId))
+                return true;
+        }
+
+        return false;
+    }
+
+    static string CanStart(object component)
+    {
+        for (var type = component.GetType(); type != null; type = type.BaseType)
+        {
+            var method = type.GetMethod("CanStart", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly, null, Type.EmptyTypes, null);
+            if (method == null)
+                continue;
+            try
+            {
+                return method.Invoke(component, null)?.ToString() ?? "null";
+            }
+            catch (Exception ex)
+            {
+                return ex.GetType().Name;
+            }
+        }
+
+        return "missing";
+    }
+
+    static void SelectGatheringTarget(object component, string actionId, ModLog log)
+    {
+        foreach (var (propertyName, methodName) in new[] { ("Trees", "SelectTree"), ("Rocks", "SelectRock") })
+        {
+            var target = FindGatheringTarget(component, propertyName, actionId);
+            var select = component.GetType().GetMethod(methodName, BindingFlags.Public | BindingFlags.Instance);
+            if (target == null || select == null || select.GetParameters().Length != 1)
+                continue;
+            if (!select.GetParameters()[0].ParameterType.IsInstanceOfType(target))
+                continue;
+            select.Invoke(component, new[] { target });
+            log.Line("TS " + methodName + "=" + actionId);
+        }
+    }
+
+    static bool HasGatheringTarget(object component, string actionId)
+        => FindGatheringTarget(component, "Trees", actionId) != null || FindGatheringTarget(component, "Rocks", actionId) != null;
+
+    static object? FindGatheringTarget(object component, string propertyName, string actionId)
+    {
+        if (component.GetType().GetProperty(propertyName)?.GetValue(component) is not System.Collections.IEnumerable list || list is string)
+            return null;
+        foreach (var item in list)
+        {
+            if (item == null)
+                continue;
+            var target = item.GetType().GetProperty("Value")?.GetValue(item) ?? item;
+            if (IdOf(target) == actionId || IdOf(target.GetType().GetProperty("Recipe")?.GetValue(target)) == actionId)
+                return target;
+        }
+
+        return null;
+    }
+
+    static string? IdOf(object? value)
+        => value?.GetType().GetProperty("Id")?.GetValue(value) as string;
 
     static bool SetBankFull(ModLog log)
     {
@@ -1119,8 +1676,6 @@ static class LiveStop
         var met = condition?.GetType().GetEvent("Met");
         if (condition == null || met?.EventHandlerType == null)
             return;
-        if (condition.GetType().GetProperty("IsMet")?.GetValue(condition) is true)
-            onMet(true);
         SubscribeBool(met, condition, onMet, "IsMet");
     }
 
@@ -1197,7 +1752,7 @@ static class LiveStop
         var quantity = option.GetType().GetProperty("Quantity");
         if (quantity?.CanWrite != true)
             return null;
-        quantity.SetValue(option, quantity.PropertyType == typeof(long) ? stop.Amount.Value : (int)stop.Amount.Value);
+        SetWholeNumber(quantity, option, stop.Amount.Value);
         return option;
     }
 
@@ -1259,10 +1814,7 @@ static class LiveStop
 
     static object? MakeExhaustOption(object game, string actionId, ModLog log)
     {
-        var wallet = FindInventoryWallet(game, log);
-        log.Line("E wallet=" + (wallet?.GetType().FullName ?? "null"));
-        if (wallet == null)
-            return null;
+        object? wallet = null;
         var items = new List<object>();
         var currencies = new List<object>();
         var found = false;
@@ -1273,6 +1825,8 @@ static class LiveStop
             var component = FindActionComponent(entity, actionId);
             if (component == null)
                 continue;
+            if (ImplementsInterface(component, "IInventoryWalletComponent"))
+                wallet = component;
             var recipe = FindRecipe(component, actionId);
             if (recipe == null)
                 continue;
@@ -1320,7 +1874,8 @@ static class LiveStop
             log.Line("E fallback item=" + actionId);
         }
 
-        if (!found || items.Count == 0)
+        log.Line("E wallet=" + (wallet?.GetType().FullName ?? "null"));
+        if (wallet == null || !found || items.Count == 0)
         {
             log.Line("E 读不出配方输入，失败");
             return null;
@@ -1345,12 +1900,40 @@ static class LiveStop
         var currencyArray = Array.CreateInstance(currencyType, currencies.Count);
         for (var i = 0; i < currencies.Count; i++)
             currencyArray.SetValue(currencies[i], i);
-        var option = ctor.Invoke(new object?[] { wallet, itemArray, currencyArray });
-        var quantity = option!.GetType().GetProperty("Quantity");
-        if (quantity?.CanWrite != true)
+        object? option;
+        try
+        {
+            option = ctor.Invoke(new object?[] { wallet, itemArray, currencyArray });
+        }
+        catch (Exception ex)
+        {
+            log.Line("E ctor " + ex.GetType().Name + " " + (ex.InnerException?.Message ?? ex.Message));
             return null;
-        quantity.SetValue(option, quantity.PropertyType == typeof(long) ? 0L : 0);
+        }
+
+        try
+        {
+            var selected = option!.GetType().GetProperty("SelectedItemIndex");
+            if (selected?.CanWrite == true)
+                selected.SetValue(option, 0);
+            var quantity = option.GetType().GetProperty("Quantity");
+            if (quantity?.CanWrite == true)
+                SetWholeNumber(quantity, option, 0);
+        }
+        catch (Exception ex)
+        {
+            log.Line("E quantity " + ex.GetType().Name + " " + (ex.InnerException?.Message ?? ex.Message));
+        }
+
         return option;
+    }
+
+    static void SetWholeNumber(System.Reflection.PropertyInfo property, object target, long value)
+    {
+        if (property.PropertyType == typeof(long))
+            property.SetValue(target, value);
+        else
+            property.SetValue(target, (int)value);
     }
 
     static object? FindRecipe(object component, string actionId)

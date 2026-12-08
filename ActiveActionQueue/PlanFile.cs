@@ -12,12 +12,13 @@ public sealed class PlanItem
 public sealed class QueuePlan
 {
     public bool Paused { get; set; }
+    public bool Started { get; set; }
     public int Index { get; set; }
     public List<PlanItem> Items { get; set; } = new();
 
     public QueuePlan Copy()
     {
-        var copy = new QueuePlan { Paused = Paused, Index = Index };
+        var copy = new QueuePlan { Paused = Paused, Started = Started, Index = Index };
         foreach (var item in Items)
         {
             copy.Items.Add(new PlanItem
@@ -43,11 +44,18 @@ public sealed class CatalogNode
 {
     public string Id { get; set; } = "";
     public string Name { get; set; } = "";
+    public int? Level { get; set; }
     public List<CatalogNode> Children { get; set; } = new();
 
     public bool IsLeaf => Children.Count == 0;
 
     public static CatalogNode Leaf(string id, string name) => new() { Id = id, Name = name };
+}
+
+public static class CatalogSort
+{
+    public static IEnumerable<CatalogNode> ByLevel(IEnumerable<CatalogNode> nodes)
+        => nodes.OrderBy(node => node.Level ?? int.MaxValue);
 }
 
 public static class CatalogPath
@@ -113,7 +121,9 @@ public static class PlanStore
             return new QueuePlan();
         try
         {
-            var plan = JsonSerializer.Deserialize<QueuePlan>(File.ReadAllText(path), JsonPlan.Options);
+            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            using var reader = new StreamReader(stream);
+            var plan = JsonSerializer.Deserialize<QueuePlan>(reader.ReadToEnd(), JsonPlan.Options);
             if (plan == null)
                 return null;
             plan.Items ??= new List<PlanItem>();
@@ -121,7 +131,7 @@ public static class PlanStore
                 item.Stop ??= new StopSpec();
             return plan;
         }
-        catch (JsonException)
+        catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException)
         {
             return null;
         }
@@ -276,44 +286,28 @@ public sealed class CascadeState
         SelectedLeaf = selectedLeaf;
     }
 
-    public static CascadeState Compute(IReadOnlyList<CatalogNode>? catalog, IReadOnlyList<int> selections)
+    public static CascadeState Compute(IReadOnlyList<CatalogNode>? catalog, IReadOnlyList<CatalogNode?> selected)
     {
-        var visible = new bool[selections.Count];
-        if (catalog == null || selections.Count == 0)
+        var visible = new bool[selected.Count];
+        if (catalog == null || selected.Count == 0)
             return new CascadeState(visible, false, null);
         visible[0] = true;
         CatalogNode? leaf = null;
-        for (var i = 0; i < selections.Count; i++)
+        for (var i = 0; i < selected.Count; i++)
         {
-            var nodes = i == 0 ? catalog : SelectedChildren(catalog, selections, i - 1);
-            var index = selections[i];
-            if (nodes == null || index < 0 || index >= nodes.Count)
+            var node = selected[i];
+            if (node == null)
                 break;
-            var node = nodes[index];
             if (node.IsLeaf)
             {
                 leaf = node;
                 break;
             }
 
-            if (i + 1 < selections.Count)
+            if (i + 1 < selected.Count)
                 visible[i + 1] = true;
         }
 
         return new CascadeState(visible, leaf != null, leaf);
-    }
-
-    static IReadOnlyList<CatalogNode>? SelectedChildren(IReadOnlyList<CatalogNode> catalog, IReadOnlyList<int> selections, int upTo)
-    {
-        IReadOnlyList<CatalogNode> nodes = catalog;
-        for (var i = 0; i <= upTo; i++)
-        {
-            var index = selections[i];
-            if (index < 0 || index >= nodes.Count)
-                return null;
-            nodes = nodes[index].Children;
-        }
-
-        return nodes;
     }
 }
