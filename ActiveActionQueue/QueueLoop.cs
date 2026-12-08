@@ -19,6 +19,19 @@ public sealed class LoopOutcome
     public bool IndexChanged { get; set; }
     public bool Paused { get; set; }
     public bool Replace { get; set; }
+    public bool StopCurrent { get; set; }
+}
+
+public static class CurrentStop
+{
+    public static void Apply(LoopOutcome outcome, Action ignoreOwnStop, Action disarm, Action forceStop)
+    {
+        if (!outcome.StopCurrent)
+            return;
+        ignoreOwnStop();
+        disarm();
+        forceStop();
+    }
 }
 
 public sealed class QueueLoop
@@ -57,7 +70,16 @@ public sealed class QueueLoop
             return outcome;
 
         if (!plan.Started)
+        {
+            if (_armedId != null)
+            {
+                outcome.StopCurrent = true;
+                _waitRunning = false;
+                _armedId = null;
+            }
+
             return outcome;
+        }
 
         var wanted = plan.Index >= 0 && plan.Index < plan.Items.Count ? plan.Items[plan.Index].ActionId : null;
         var switched = _armedId != null && _armedId != wanted;

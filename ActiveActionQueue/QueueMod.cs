@@ -283,7 +283,19 @@ sealed class QueueSession
             ProgressStore.Clear(ProgressPath());
         }
 
-        if (outcome.Replace)
+        if (outcome.StopCurrent)
+        {
+            CurrentStop.Apply(
+                outcome,
+                () => _ignoreOwnStop = true,
+                () =>
+                {
+                    LiveStop.ClearLevelWatch();
+                    DisarmProgress(true);
+                },
+                () => LiveWorld.ForceStopCurrent(game));
+        }
+        else if (outcome.Replace)
         {
             _ignoreOwnStop = true;
             LiveStop.ClearLevelWatch();
@@ -1007,6 +1019,12 @@ static class LiveStop
     public static bool TryHand(object game, string actionId, StopSpec stop, Action<bool> onMet, ModLog log)
     {
         ClearLevelWatch();
+        if (stop.Kind == StopKind.Forever)
+        {
+            log.Line("TryHand 无限，不设停止条件");
+            return true;
+        }
+
         if (stop.Kind == StopKind.BankFull)
             return SetBankFull(log);
         var option = MakeStopOption(game, actionId, stop, log);

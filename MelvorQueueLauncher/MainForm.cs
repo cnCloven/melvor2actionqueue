@@ -7,7 +7,7 @@ internal sealed class MainForm : Form
 {
     private static readonly TimeSpan SteamHandoffGrace = TimeSpan.FromSeconds(15);
 
-    private readonly Label _status;
+    private readonly QueueForm _queue;
     private readonly System.Windows.Forms.Timer _watch = new() { Interval = 500 };
     private Process? _game;
     private string? _processName;
@@ -23,21 +23,13 @@ internal sealed class MainForm : Form
         ClientSize = new Size(760, 560);
         Font = new Font("Microsoft YaHei UI", 11F);
 
-        _status = new Label
-        {
-            AutoSize = false,
-            Dock = DockStyle.Top,
-            Height = 36,
-            TextAlign = ContentAlignment.MiddleCenter,
-            Text = "启动器已运行",
-        };
         var located = ActiveActionQueue.GameInstalls.Locate(AppContext.BaseDirectory, SteamLibraries.FindMelvorExecutables());
-        var queue = new QueueForm(located) { Dock = DockStyle.Fill };
-        queue.GameRunningProvider = () => FindRunningGame() != null;
-        queue.HeightChanged += height => ClientSize = new Size(ClientSize.Width, Math.Max(560, height + _status.Height));
-        Controls.Add(queue);
-        Controls.Add(_status);
-        ClientSize = new Size(760, Math.Max(560, queue.RequestedHeight + _status.Height));
+        _queue = new QueueForm(located) { Dock = DockStyle.Fill };
+        _queue.StatusText = "启动器已运行";
+        _queue.GameRunningProvider = () => FindRunningGame() != null;
+        _queue.HeightChanged += height => ClientSize = new Size(ClientSize.Width, Math.Max(560, height));
+        Controls.Add(_queue);
+        ClientSize = new Size(760, Math.Max(560, _queue.RequestedHeight));
         _watch.Tick += WatchGame;
     }
 
@@ -52,7 +44,7 @@ internal sealed class MainForm : Form
         var executables = SteamLibraries.FindMelvorExecutables();
         if (executables.Count == 0)
         {
-            _status.Text = "找不到 Melvor2.exe";
+            _queue.StatusText = "找不到 Melvor2.exe";
             return;
         }
 
@@ -60,7 +52,7 @@ internal sealed class MainForm : Form
         var stuckShell = DropStaleShells();
         if (FindRunningGame() != null)
         {
-            _status.Text = "游戏已在运行";
+            _queue.StatusText = "游戏已在运行";
             InstallMod(Path.GetDirectoryName(executables[0])!);
             _watch.Start();
             return;
@@ -68,13 +60,13 @@ internal sealed class MainForm : Form
 
         if (stuckShell)
         {
-            _status.Text = "有卡住的 Melvor2 进程，结束不了";
+            _queue.StatusText = "有卡住的 Melvor2 进程，结束不了";
             return;
         }
 
         var gameDir = Path.GetDirectoryName(executables[0])!;
         if (!InstallMod(gameDir))
-            _status.Text = "安装队列 mod 失败，仍尝试启动游戏…";
+            _queue.StatusText = "安装队列 mod 失败，仍尝试启动游戏…";
         OpenGame(executables[0], SteamLibraries.AppIdForExecutable(executables[0]));
     }
 
@@ -126,11 +118,11 @@ internal sealed class MainForm : Form
 
     private void OpenGame(string game, string? appId)
     {
-        _status.Text = "启动器已运行，正在打开游戏…";
+        _queue.StatusText = "启动器已运行，正在打开游戏…";
         _processName = Path.GetFileNameWithoutExtension(game);
         if (string.IsNullOrEmpty(appId))
         {
-            _status.Text = "读不出 Steam appid，无法经 Steam 启动";
+            _queue.StatusText = "读不出 Steam appid，无法经 Steam 启动";
             return;
         }
 
@@ -141,12 +133,12 @@ internal sealed class MainForm : Form
                 FileName = "steam://rungameid/" + appId,
                 UseShellExecute = true,
             });
-            _status.Text = "游戏已打开";
+            _queue.StatusText = "游戏已打开";
             _watch.Start();
         }
         catch (Exception ex)
         {
-            _status.Text = "打开游戏失败：" + ex.Message;
+            _queue.StatusText = "打开游戏失败：" + ex.Message;
         }
     }
 
@@ -177,7 +169,7 @@ internal sealed class MainForm : Form
         }
 
         _watch.Stop();
-        _status.Text = "游戏已退出，退出码 " + FormatExitCode(_game);
+        _queue.StatusText = "游戏已退出，退出码 " + FormatExitCode(_game);
     }
 
     private Process? FindRunningGame()

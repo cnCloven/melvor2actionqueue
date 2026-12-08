@@ -187,6 +187,7 @@ public static class LiveProgress
                 ?? FromStopPercent(sample),
             StopKind.Level => ProgressMath.Level(ReadLevel(sample.Experience), sample.LevelTarget),
             StopKind.Exhaust => ProgressMath.Exhaust(sample.StockBaseline, Quantity(sample.StockHolder, sample.StockItem)),
+            StopKind.Forever => null,
             _ => null,
         };
     }

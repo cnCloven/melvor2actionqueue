@@ -176,6 +176,63 @@ public sealed class StopMemberTests
     }
 
     [Fact]
+    public void Forever_DoesNotCallStopSetters_AndDoesNotAdvanceWhileRunning()
+    {
+        var calls = new List<string>();
+        var hand = new GameStopHand
+        {
+            SetStopCondition = spec => { calls.Add("SetStopCondition"); return true; },
+            SetStopGoal = spec => { calls.Add("SetStopGoal"); return true; },
+            SetBankFull = spec => { calls.Add("StopActionOnBankFull"); return true; },
+        };
+        Assert.True(hand.TryHand(new StopSpec { Kind = StopKind.Forever }));
+        Assert.Empty(calls);
+
+        var loop = new QueueLoop(true);
+        var plan = new QueuePlan
+        {
+            Started = true,
+            Items =
+            {
+                new PlanItem { ActionId = "fish", Stop = new StopSpec { Kind = StopKind.Forever } },
+                new PlanItem { ActionId = "next", Stop = new StopSpec { Kind = StopKind.CraftCount, Count = 1 } },
+            },
+        };
+        var started = loop.Tick(new LoopView { SaveLoaded = true, ProcessAlive = true }, plan);
+        Assert.True(started.Start);
+        Assert.Equal("fish", started.ActionId);
+
+        var running = loop.Tick(new LoopView { SaveLoaded = true, ProcessAlive = true, CurrentRunning = true }, plan);
+        Assert.False(running.Start);
+        Assert.Equal(0, plan.Index);
+    }
+
+    [Fact]
+    public void Forever_AddsSummarizesAndRoundTripsAsForever()
+    {
+        Assert.Equal("无限", new StopSpec { Kind = StopKind.Forever }.Summary());
+        var catalog = new[] { new CatalogNode { Id = "woodcutting", Name = "伐木", Children = { CatalogNode.Leaf("oak", "橡木") } } };
+        var added = PlanEditor.TryAdd(new QueuePlan(), catalog, "oak", new StopSpec { Kind = StopKind.Forever });
+        Assert.True(added.Ok);
+        Assert.Equal(StopKind.Forever, added.Plan!.Items[0].Stop.Kind);
+
+        var root = Directory.CreateTempSubdirectory("melvor-forever");
+        try
+        {
+            var path = Path.Combine(root.FullName, "plans.json");
+            PlanStore.Write(path, added.Plan);
+            Assert.Contains("\"forever\"", File.ReadAllText(path), StringComparison.Ordinal);
+            var read = PlanStore.Read(path)!;
+            Assert.Equal(StopKind.Forever, read.Items[0].Stop.Kind);
+            Assert.Equal("无限", read.Items[0].Stop.Summary());
+        }
+        finally
+        {
+            root.Delete(true);
+        }
+    }
+
+    [Fact]
     public void LiveDll_StopMembersMatch()
     {
         var match = StopMemberGate.Match(StopMemberScanner.ReadFile(StartMemberTests.LiveGameDll()));
@@ -351,6 +408,105 @@ public sealed class QueueLoopTests
         Assert.Equal("MelvorBase:MoonlightMinnow", next.ActionId);
         Assert.False(plan.Paused);
         Assert.Equal(0, plan.Index);
+    }
+
+    [Fact]
+    public void ClearAfterArm_StopsCurrent_WithoutStarting()
+    {
+        var loop = new QueueLoop(true);
+        var plan = StopMemberTests.TwoCraft();
+        var started = loop.Tick(new LoopView { SaveLoaded = true, ProcessAlive = true }, plan);
+        Assert.True(started.Start);
+        Assert.False(started.StopCurrent);
+
+        plan.Started = false;
+        var cleared = loop.Tick(new LoopView { SaveLoaded = true, ProcessAlive = true, CurrentRunning = true }, plan);
+        Assert.True(cleared.StopCurrent);
+        Assert.False(cleared.Start);
+        Assert.False(plan.Paused);
+
+        var again = loop.Tick(new LoopView { SaveLoaded = true, ProcessAlive = true, CurrentRunning = true }, plan);
+        Assert.False(again.StopCurrent);
+        Assert.False(again.Start);
+    }
+
+    [Fact]
+    public void StopCurrent_IgnoresThenDisarmsThenStops_AndDoesNotPause()
+    {
+        var order = new List<string>();
+        var plan = new QueuePlan { Started = true, Paused = false, Index = 1 };
+        CurrentStop.Apply(
+            new LoopOutcome { StopCurrent = true },
+            () => order.Add("ignore"),
+            () => order.Add("disarm"),
+            () => order.Add("stop"));
+        Assert.Equal(new[] { "ignore", "disarm", "stop" }, order);
+        Assert.False(plan.Paused);
+        Assert.Equal(1, plan.Index);
+
+        order.Clear();
+        CurrentStop.Apply(new LoopOutcome(), () => order.Add("ignore"), () => order.Add("disarm"), () => order.Add("stop"));
+        Assert.Empty(order);
+    }
+
+    [Fact]
+    public void Clear_WritesUnstartedEmptyPlan_AndAddDoesNotStart()
+    {
+        var plan = new QueuePlan
+        {
+            Started = true,
+            Paused = true,
+            Index = 2,
+            Items = { new PlanItem { ActionId = "fish", Stop = new StopSpec { Kind = StopKind.Forever } } },
+        };
+        var cleared = PlanEditor.Clear(plan);
+        Assert.False(cleared.Started);
+        Assert.False(cleared.Paused);
+        Assert.Equal(0, cleared.Index);
+        Assert.Empty(cleared.Items);
+        Assert.True(plan.Started);
+        Assert.NotEmpty(plan.Items);
+
+        var catalog = new[] { CatalogNode.Leaf("oak", "橡木") };
+        var added = PlanEditor.TryAdd(cleared, catalog, "oak", new StopSpec { Kind = StopKind.CraftCount, Count = 1 });
+        Assert.True(added.Ok);
+        Assert.False(added.Plan!.Started);
+
+        var running = plan.Copy();
+        running.Index = 0;
+        running.Paused = false;
+        var loop = new QueueLoop(true);
+        loop.Tick(new LoopView { SaveLoaded = true, ProcessAlive = true }, running);
+        var outcome = loop.Tick(new LoopView { SaveLoaded = true, ProcessAlive = true }, added.Plan);
+        Assert.True(outcome.StopCurrent);
+        Assert.False(outcome.Start);
+        Assert.False(added.Plan.Paused);
+    }
+
+    [Fact]
+    public void NotStarted_NeverArmed_DoesNotStopCurrent()
+    {
+        var loop = new QueueLoop(true);
+        var plan = StopMemberTests.TwoCraft();
+        plan.Started = false;
+        var outcome = loop.Tick(new LoopView { SaveLoaded = true, ProcessAlive = true, CurrentRunning = true }, plan);
+        Assert.False(outcome.StopCurrent);
+        Assert.False(outcome.Start);
+    }
+
+    [Fact]
+    public void DeletedAllWhileStarted_DoesNotStopCurrent()
+    {
+        var loop = new QueueLoop(true);
+        var plan = StopMemberTests.TwoCraft();
+        var started = loop.Tick(new LoopView { SaveLoaded = true, ProcessAlive = true }, plan);
+        Assert.True(started.Start);
+
+        plan.Items.Clear();
+        var emptied = loop.Tick(new LoopView { SaveLoaded = true, ProcessAlive = true, CurrentRunning = true }, plan);
+        Assert.False(emptied.StopCurrent);
+        Assert.False(emptied.Start);
+        Assert.True(plan.Started);
     }
 
     [Fact]
@@ -591,6 +747,46 @@ public sealed class PlanTests
         var ready = QueueUiState.Create(new GameLocation("C:\\game\\Melvor2.exe", null), true, true, true);
         Assert.True(ready.AddEnabled);
         Assert.Equal("", ready.Reason);
+    }
+
+    [Fact]
+    public void CanClear_ItemsOrRunningQueueAction()
+    {
+        Assert.False(QueueUiState.CanClear(null, true));
+        Assert.False(QueueUiState.CanClear(new QueuePlan(), false));
+        Assert.False(QueueUiState.CanClear(new QueuePlan { Started = true }, false));
+        Assert.True(QueueUiState.CanClear(new QueuePlan { Started = true }, true));
+        Assert.True(QueueUiState.CanClear(
+            new QueuePlan { Items = { new PlanItem { ActionId = "oak", Stop = new StopSpec { Kind = StopKind.Forever } } } },
+            false));
+    }
+
+    [Fact]
+    public void Clear_WritesEmptyUnstartedFile()
+    {
+        var root = Directory.CreateTempSubdirectory("melvor-clear-file");
+        try
+        {
+            var path = Path.Combine(root.FullName, "plans.json");
+            PlanStore.Write(path, new QueuePlan
+            {
+                Started = true,
+                Paused = true,
+                Index = 1,
+                Items = { new PlanItem { ActionId = "fish", Stop = new StopSpec { Kind = StopKind.Forever } } },
+            });
+            PlanStore.Write(path, PlanEditor.Clear(PlanStore.Read(path)!));
+            var after = PlanStore.Read(path)!;
+            Assert.False(after.Started);
+            Assert.False(after.Paused);
+            Assert.Equal(0, after.Index);
+            Assert.Empty(after.Items);
+            Assert.DoesNotContain("fish", File.ReadAllText(path), StringComparison.Ordinal);
+        }
+        finally
+        {
+            root.Delete(true);
+        }
     }
 
     [Fact]
@@ -1646,6 +1842,13 @@ public sealed class ProgressTests
         {
             Directory.Delete(Path.GetDirectoryName(path)!, true);
         }
+    }
+
+    [Fact]
+    public void Forever_DoesNotShowPercent()
+    {
+        var sample = LiveProgress.Capture(new FakeGame(Array.Empty<object>()), "x", new StopSpec { Kind = StopKind.Forever });
+        Assert.Null(LiveProgress.Measure(StopKind.Forever, sample));
     }
 
     [Fact]

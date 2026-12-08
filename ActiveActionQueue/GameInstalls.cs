@@ -71,4 +71,7 @@ public sealed record QueueUiState(bool AddEnabled, bool MoveEnabled, bool PauseE
         var reason = catalogExists ? "" : "游戏还没报出动作";
         return new QueueUiState(catalogExists && hasSelection, canMove, true, true, reason);
     }
+
+    public static bool CanClear(QueuePlan? plan, bool gameRunning)
+        => plan != null && (plan.Items.Count > 0 || (plan.Started && gameRunning));
 }

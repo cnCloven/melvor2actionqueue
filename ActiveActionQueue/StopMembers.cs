@@ -129,6 +129,7 @@ public enum StopKind
     CraftCount,
     BankFull,
     Exhaust,
+    Forever,
 }
 
 public sealed class StopSpec
@@ -147,6 +148,7 @@ public sealed class StopSpec
         StopKind.CraftCount => "制作次数 " + Count,
         StopKind.BankFull => "银行满",
         StopKind.Exhaust => "耗尽",
+        StopKind.Forever => "无限",
         _ => Kind.ToString(),
     };
 }
@@ -169,6 +171,8 @@ public sealed class GameStopHand
 
     public bool TryHand(StopSpec stop)
     {
+        if (stop.Kind == StopKind.Forever)
+            return true;
         if (Route(stop.Kind) == null)
             return false;
         return stop.Kind switch

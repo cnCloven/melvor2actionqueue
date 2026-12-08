@@ -262,6 +262,12 @@ public static class PlanEditor
         return next;
     }
 
+    public static QueuePlan Clear(QueuePlan disk)
+    {
+        _ = disk;
+        return new QueuePlan();
+    }
+
     public static QueuePlan Continue(QueuePlan disk)
     {
         var next = disk.Copy();
@@ -270,7 +276,7 @@ public static class PlanEditor
     }
 
     static bool KnownKind(StopKind kind)
-        => kind is StopKind.Quantity or StopKind.Level or StopKind.CraftCount or StopKind.BankFull or StopKind.Exhaust;
+        => kind is StopKind.Quantity or StopKind.Level or StopKind.CraftCount or StopKind.BankFull or StopKind.Exhaust or StopKind.Forever;
 }
 
 public sealed class CascadeState
