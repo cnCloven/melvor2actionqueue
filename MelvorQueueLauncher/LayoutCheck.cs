@@ -142,6 +142,8 @@ internal static class LayoutCheck
                 return Fail("等级或次数右侧没有输入框");
             if (boxes.Any(box => Beside(foreverBounds, box)))
                 return Fail("无限旁边不该有输入框");
+            if (FailIfNotExclusive(count, level, count, forever) is int exclusive && exclusive != 0)
+                return exclusive;
 
             var addBounds = ScreenBounds(add);
             if (!client.Contains(addBounds))
@@ -180,6 +182,8 @@ internal static class LayoutCheck
                 return Fail("消耗次数或到达等级右侧没有输入框");
             if (boxes.Any(box => Beside(exhaustBounds, box)))
                 return Fail("耗尽旁边不该有输入框");
+            if (FailIfNotExclusive(reach, consume, reach, exhaust) is int materialExclusive && materialExclusive != 0)
+                return materialExclusive;
 
             var status = All(form).FirstOrDefault(control => control.Text == "启动器已运行");
             if (status == null)
@@ -339,6 +343,21 @@ internal static class LayoutCheck
     {
         Console.Error.WriteLine(message);
         return 1;
+    }
+
+    static int FailIfNotExclusive(Control chosen, params Control[] group)
+    {
+        ((RadioButton)chosen).PerformClick();
+        Application.DoEvents();
+        foreach (var control in group)
+        {
+            var radio = (RadioButton)control;
+            var should = ReferenceEquals(radio, chosen);
+            if (radio.Checked != should)
+                return Fail(should ? "点了仍没选中 " + radio.Text : "结束条件可以多选，仍选中 " + radio.Text);
+        }
+
+        return 0;
     }
 
     static bool Beside(Rectangle label, Rectangle box) =>

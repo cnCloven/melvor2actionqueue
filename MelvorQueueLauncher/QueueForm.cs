@@ -315,41 +315,33 @@ internal sealed class QueueForm : UserControl
 
     private static TableLayoutPanel BuildOptionColumn(params (RadioButton Radio, TextBox? Input)[] options)
     {
+        // 同一父控件里的 RadioButton 才会互斥。拆到每行自己的面板里，三个都能同时选中。
         var column = new TableLayoutPanel
         {
-            ColumnCount = 1,
+            ColumnCount = 2,
             RowCount = options.Length,
             GrowStyle = TableLayoutPanelGrowStyle.FixedSize,
             Margin = new Padding(0),
             Padding = new Padding(0),
         };
+        column.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         column.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         for (var i = 0; i < options.Length; i++)
         {
             var (radio, input) = options[i];
             column.RowStyles.Add(new RowStyle(SizeType.Absolute, RowHeight));
-            var line = new FlowLayoutPanel
-            {
-                FlowDirection = FlowDirection.LeftToRight,
-                WrapContents = false,
-                Dock = DockStyle.Fill,
-                Margin = new Padding(0),
-                Padding = new Padding(0),
-                BackColor = Ink,
-            };
             radio.AutoSize = true;
+            radio.Anchor = AnchorStyles.Left;
             radio.Margin = new Padding(0, 2, 4, 0);
             radio.ForeColor = InkText;
             radio.BackColor = Ink;
-            line.Controls.Add(radio);
-            if (input != null)
-            {
-                input.Width = 52;
-                input.Margin = new Padding(0);
-                line.Controls.Add(input);
-            }
-
-            column.Controls.Add(line, 0, i);
+            column.Controls.Add(radio, 0, i);
+            if (input == null)
+                continue;
+            input.Width = 52;
+            input.Anchor = AnchorStyles.Left;
+            input.Margin = new Padding(0, 1, 0, 0);
+            column.Controls.Add(input, 1, i);
         }
 
         return column;
