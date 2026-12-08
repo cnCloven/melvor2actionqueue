@@ -89,7 +89,9 @@ public sealed class ModLog
     {
         try
         {
-            File.AppendAllText(_path, text.Replace("\r\n", "\n", StringComparison.Ordinal).Replace('\n', '\n') + Environment.NewLine);
+            var clean = text.Replace("\r\n", "\n", StringComparison.Ordinal).Replace('\n', '\n');
+            var line = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss.fff ") + clean + Environment.NewLine;
+            File.AppendAllText(_path, line);
         }
         catch (Exception)
         {
@@ -122,6 +124,8 @@ sealed class QueueSession
     bool _progressGameOwns;
     bool _progressFileShown;
     bool _clearedStaleProgress;
+    string? _lastFrameBeat;
+    string? _lastViewBeat;
     StopKind _progressKind;
     ProgressSample? _progressSample;
     long? _progressDone;
@@ -175,7 +179,14 @@ sealed class QueueSession
     {
         _frame++;
         if ((_frame % 60) == 0)
-            _log.Line("帧 " + _frame + " game=" + (_game != null) + " save=" + (_game != null && LiveWorld.IsSaveLoaded(_game)));
+        {
+            var beat = "帧 game=" + (_game != null) + " save=" + (_game != null && LiveWorld.IsSaveLoaded(_game));
+            if (beat != _lastFrameBeat)
+            {
+                _lastFrameBeat = beat;
+                _log.Line("帧 " + _frame + " game=" + (_game != null) + " save=" + (_game != null && LiveWorld.IsSaveLoaded(_game)));
+            }
+        }
         if (_game == null)
         {
             if (ShouldFindGame(_frame, _saveWasLoaded))
@@ -244,7 +255,7 @@ sealed class QueueSession
         };
         if (_frame % 300 == 0)
         {
-            _log.Line("V running=" + view.CurrentRunning + " met=" + view.ConditionMet + " stopped=" + view.ActionStopped + " idx=" + plan.Index);
+            var summary = "V running=" + view.CurrentRunning + " met=" + view.ConditionMet + " stopped=" + view.ActionStopped + " idx=" + plan.Index;
             var actions = game?.GetType().GetProperty("ActionManager")?.GetValue(game)?.GetType().GetProperty("ActiveActions")?.GetValue(game?.GetType().GetProperty("ActionManager")?.GetValue(game)) as System.Collections.IEnumerable;
             if (actions != null)
             {
@@ -255,8 +266,14 @@ sealed class QueueSession
                     var desc = a.GetType().GetProperty("CurrentDescription")?.GetValue(a);
                     var did = desc?.GetType().GetProperty("Id")?.GetValue(desc) as string ?? "?";
                     var started = a.GetType().GetProperty("IsStarted")?.GetValue(a);
-                    _log.Line("V action " + a.GetType().Name + " desc=" + did + " started=" + started);
+                    summary += " | " + a.GetType().Name + " " + did + " started=" + started;
                 }
+            }
+
+            if (summary != _lastViewBeat)
+            {
+                _lastViewBeat = summary;
+                _log.Line(summary);
             }
         }
         var beforeIndex = plan.Index;

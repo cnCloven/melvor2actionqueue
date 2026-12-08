@@ -752,7 +752,17 @@ internal sealed class QueueForm : UserControl
         ShowStatusLine();
     }
 
-    private void ShowStatusLine() => _statusLine.Text = string.IsNullOrEmpty(_detail) ? _launcherStatus : _detail;
+    private string? _loggedStatus;
+
+    private void ShowStatusLine()
+    {
+        var text = string.IsNullOrEmpty(_detail) ? _launcherStatus : _detail;
+        _statusLine.Text = text;
+        if (text == _loggedStatus || string.IsNullOrEmpty(text))
+            return;
+        _loggedStatus = text;
+        RunLog.Line("界面 " + text);
+    }
 
     private void ApplyRunningMark()
     {

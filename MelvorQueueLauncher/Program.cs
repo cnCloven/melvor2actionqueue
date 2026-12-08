@@ -1,3 +1,5 @@
+using System.Reflection;
+
 namespace MelvorLauncher;
 
 internal static class Program
@@ -12,6 +14,11 @@ internal static class Program
             return;
         }
 
+        Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
+        Application.ThreadException += (_, e) => RunLog.Line("界面线程异常 " + e.Exception);
+        AppDomain.CurrentDomain.UnhandledException += (_, e) => RunLog.Line("未处理异常 " + e.ExceptionObject);
+        var version = Assembly.GetExecutingAssembly().GetName().Version;
+        RunLog.Line("启动 版本 " + version + " 系统 " + Environment.OSVersion + " 目录 " + AppContext.BaseDirectory);
         Application.Run(new MainForm());
     }
 }

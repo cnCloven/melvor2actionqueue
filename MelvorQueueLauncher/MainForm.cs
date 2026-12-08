@@ -12,8 +12,10 @@ internal sealed class MainForm : Form
     private readonly System.Windows.Forms.Timer _watch = new() { Interval = 500 };
     private Process? _game;
     private string? _processName;
+    private string? _gameDir;
     private DateTime? _goneSinceUtc;
     private bool _adoptedSteamProcess;
+    private int _mirrorTick;
 
     internal MainForm()
     {
@@ -52,6 +54,7 @@ internal sealed class MainForm : Form
     private void PrepareAndOpenGame()
     {
         var executables = SteamLibraries.FindMelvorExecutables();
+        RunLog.Line("找到 Melvor2.exe " + executables.Count + " 份" + (executables.Count > 0 ? " 第一份 " + executables[0] : ""));
         if (executables.Count == 0)
         {
             _queue.StatusText = "找不到 Melvor2.exe";
@@ -59,11 +62,13 @@ internal sealed class MainForm : Form
         }
 
         _processName = Path.GetFileNameWithoutExtension(executables[0]);
+        _gameDir = Path.GetDirectoryName(executables[0]);
         var stuckShell = DropStaleShells();
         if (FindRunningGame() != null)
         {
             _queue.StatusText = "游戏已在运行";
-            InstallMod(Path.GetDirectoryName(executables[0])!);
+            InstallMod(_gameDir!);
+            RunLog.MirrorMod(_gameDir);
             _watch.Start();
             return;
         }
@@ -71,11 +76,11 @@ internal sealed class MainForm : Form
         if (stuckShell)
         {
             _queue.StatusText = "有卡住的 Melvor2 进程，结束不了";
+            RunLog.Line("空壳进程结束不了，没有启动游戏");
             return;
         }
 
-        var gameDir = Path.GetDirectoryName(executables[0])!;
-        if (!InstallMod(gameDir))
+        if (!InstallMod(_gameDir!))
             _queue.StatusText = "安装队列 mod 失败，仍尝试启动游戏…";
         OpenGame(executables[0], SteamLibraries.AppIdForExecutable(executables[0]));
     }
@@ -90,9 +95,10 @@ internal sealed class MainForm : Form
                 if (IsStaleShell(process))
                     process.Kill();
             }
-            catch (Exception)
+            catch (Exception ex)
             {
                 stuck = true;
+                RunLog.Line("结束空壳进程失败 " + ex.GetType().Name);
             }
             finally
             {
@@ -106,22 +112,34 @@ internal sealed class MainForm : Form
     private static bool InstallMod(string gameDir)
     {
         var target = Path.Combine(gameDir, "mods", "ActiveActionQueue");
+        var loader = Path.Combine(gameDir, "data_MelvorLoader_windows_x86_64", "MelvorLoader.dll");
+        RunLog.Line("游戏目录 " + gameDir + " 加载器 " + (File.Exists(loader) ? "在" : "不在"));
         try
         {
             Directory.CreateDirectory(target);
+            var wroteDll = false;
             foreach (var suffix in new[] { ".dll", ".pdb", ".deps.json" })
             {
                 using var stream = Assembly.GetExecutingAssembly().GetManifestResourceStream("ActiveActionQueue" + suffix);
                 if (stream == null)
+                {
+                    RunLog.Line("内嵌资源缺失 ActiveActionQueue" + suffix);
                     continue;
-                using var output = File.Create(Path.Combine(target, "ActiveActionQueue" + suffix));
-                stream.CopyTo(output);
+                }
+
+                var path = Path.Combine(target, "ActiveActionQueue" + suffix);
+                using (var output = File.Create(path))
+                    stream.CopyTo(output);
+                if (suffix == ".dll")
+                    wroteDll = true;
+                RunLog.Line("写入 " + path + " " + new FileInfo(path).Length + " 字节");
             }
 
-            return true;
+            return wroteDll;
         }
-        catch (Exception)
+        catch (Exception ex)
         {
+            RunLog.Line("安装模组失败 " + ex.GetType().Name + " " + ex.Message);
             return false;
         }
     }
@@ -133,11 +151,13 @@ internal sealed class MainForm : Form
         if (string.IsNullOrEmpty(appId))
         {
             _queue.StatusText = "读不出 Steam appid，无法经 Steam 启动";
+            RunLog.Line("读不出 appid " + game);
             return;
         }
 
         try
         {
+            RunLog.Line("经 Steam 打开 appid=" + appId);
             Process.Start(new ProcessStartInfo
             {
                 FileName = "steam://rungameid/" + appId,
@@ -149,6 +169,7 @@ internal sealed class MainForm : Form
         catch (Exception ex)
         {
             _queue.StatusText = "打开游戏失败：" + ex.Message;
+            RunLog.Line("打开游戏失败 " + ex.GetType().Name + " " + ex.Message);
         }
     }
 
@@ -163,6 +184,14 @@ internal sealed class MainForm : Form
                 _game?.Dispose();
                 _game = running;
                 _adoptedSteamProcess = true;
+                RunLog.Line("游戏进程出现 pid=" + TryGetId(running) + " 内存MB=" + running.WorkingSet64 / (1024 * 1024));
+                RunLog.MirrorMod(_gameDir);
+            }
+
+            if (++_mirrorTick >= 30)
+            {
+                _mirrorTick = 0;
+                RunLog.MirrorMod(_gameDir);
             }
 
             return;
@@ -179,7 +208,10 @@ internal sealed class MainForm : Form
         }
 
         _watch.Stop();
-        _queue.StatusText = "游戏已退出，退出码 " + FormatExitCode(_game);
+        var code = FormatExitCode(_game);
+        RunLog.Line("游戏已退出 退出码 " + code);
+        RunLog.MirrorMod(_gameDir);
+        _queue.StatusText = "游戏已退出，退出码 " + code;
     }
 
     private Process? FindRunningGame()

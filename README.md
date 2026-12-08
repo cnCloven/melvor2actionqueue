@@ -104,6 +104,19 @@
 - 不管农耕、畜牧，也不会帮你卖东西。
 - 人不用手改 JSON。
 
+## 出了问题，把 logs 文件夹发回来
+
+启动器每次运行，都会在自己旁边建一个 `logs` 文件夹。别人用的时候出了问题，把这整个文件夹打包发回来就行，不用自己翻游戏目录。
+
+| 文件 | 记的是什么 |
+| --- | --- |
+| `launcher.log` | 启动器这一路做了什么：找到没找到游戏、模组装上没有、Steam 的 appid、游戏进程出现和退出、窗口底下那句话、没接住的异常。同一句不重复记。文件超过约 2MB 会把旧的留成 `launcher.log.1` |
+| `mod.log` | 游戏里的队列模组日志。太大时只留末尾大约 400KB，第一行写明原文件在哪、一共多大 |
+| `mod-status.txt` | 模组要显示在窗口底下的那句话 |
+| `plans.json` | 当时的计划副本 |
+
+游戏目录里原来的 `mods\ActiveActionQueue\ActiveActionQueue.log` 还在。模组日志每一行前面有时间。状态没变时不再每秒刷「帧」「正在做哪件」，只有变化才记一条，这样文件小，发回来也看得清。
+
 ## 文件放在哪
 
 都在游戏目录的 `mods\ActiveActionQueue\`，和模组 dll 放在一起：
@@ -128,4 +141,4 @@ dotnet build ActiveActionQueue -c Release
 dotnet publish MelvorQueueLauncher -c Release -o release/MelvorQueueLauncher
 ```
 
-`release\`、编译输出的 `bin` 和 `obj` 不进 git。给别人用的是 GitHub Release 里的压缩包，解压后运行里面的 `MelvorQueueLauncher.exe`。
+`release\`、编译输出的 `bin` 和 `obj` 不进 git。给别人用的压缩包里有 `MelvorQueueLauncher.exe`、`使用说明.txt` 和这份 README。解压到一个文件夹，双击 exe。不用另装 .NET。电脑上需要已经用 Steam 装好 Melvor Idle 2，压缩包里不含游戏本身。
