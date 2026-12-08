@@ -191,7 +191,7 @@ public static class PlanEditor
         return EditResult.Done(next);
     }
 
-    static bool ContainsLeaf(IReadOnlyList<CatalogNode> nodes, string id)
+    internal static bool ContainsLeaf(IReadOnlyList<CatalogNode> nodes, string id)
     {
         foreach (var node in nodes)
         {
@@ -275,8 +275,135 @@ public static class PlanEditor
         return next;
     }
 
-    static bool KnownKind(StopKind kind)
+    internal static bool KnownKind(StopKind kind)
         => kind is StopKind.Quantity or StopKind.Level or StopKind.CraftCount or StopKind.BankFull or StopKind.Exhaust or StopKind.Forever;
+}
+
+public sealed class BlueprintItem
+{
+    public string ActionId { get; set; } = "";
+    public StopSpec? Stop { get; set; }
+}
+
+public sealed class BlueprintFile
+{
+    public int Version { get; set; }
+    public List<BlueprintItem> Items { get; set; } = new();
+}
+
+public static class BlueprintStore
+{
+    public static BlueprintFile? Read(string path)
+    {
+        try
+        {
+            if (!File.Exists(path))
+                return null;
+            var blueprint = JsonSerializer.Deserialize<BlueprintFile>(File.ReadAllText(path), JsonPlan.Options);
+            if (blueprint == null)
+                return null;
+            blueprint.Items ??= new List<BlueprintItem>();
+            return blueprint;
+        }
+        catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
+    }
+
+    public static void Write(string path, BlueprintFile blueprint)
+        => JsonPlan.WriteAtomic(path, JsonSerializer.Serialize(blueprint, JsonPlan.Options));
+}
+
+public sealed record BlueprintTake(bool Ok, string? Error, BlueprintFile? Blueprint)
+{
+    public static BlueprintTake Fail(string error) => new(false, error, null);
+    public static BlueprintTake Done(BlueprintFile blueprint) => new(true, null, blueprint);
+}
+
+public static class BlueprintEditor
+{
+    public static BlueprintTake TryTake(QueuePlan plan, IReadOnlyList<int> indices)
+    {
+        var ordered = indices.Distinct().OrderBy(index => index).ToList();
+        if (ordered.Count == 0 || ordered.Any(index => index < 0 || index >= plan.Items.Count))
+            return BlueprintTake.Fail("选中的任务已经不在队列里");
+
+        var blueprint = new BlueprintFile { Version = 1 };
+        foreach (var index in ordered)
+        {
+            var item = plan.Items[index];
+            blueprint.Items.Add(new BlueprintItem
+            {
+                ActionId = item.ActionId,
+                Stop = CopyStop(item.Stop),
+            });
+        }
+
+        return BlueprintTake.Done(blueprint);
+    }
+
+    public static EditResult TryAppend(QueuePlan disk, IReadOnlyList<CatalogNode>? catalog, BlueprintFile? blueprint)
+    {
+        if (blueprint == null || blueprint.Version != 1)
+            return EditResult.Fail("这个蓝图打不开");
+        if (blueprint.Items == null || blueprint.Items.Count == 0)
+            return EditResult.Fail("这份蓝图里没有任务");
+        if (catalog == null)
+            return EditResult.Fail("游戏还没报出动作");
+
+        for (var i = 0; i < blueprint.Items.Count; i++)
+        {
+            var item = blueprint.Items[i];
+            var number = (i + 1).ToString();
+            if (item.Stop == null)
+                return EditResult.Fail("第 " + number + " 件没有结束条件");
+            if (!PlanEditor.KnownKind(item.Stop.Kind))
+                return EditResult.Fail("第 " + number + " 件的结束条件不认识");
+            if (!PlanEditor.ContainsLeaf(catalog, item.ActionId))
+                return EditResult.Fail("第 " + number + " 件不在目录里：" + item.ActionId);
+        }
+
+        var next = disk.Copy();
+        foreach (var item in blueprint.Items)
+        {
+            next.Items.Add(new PlanItem
+            {
+                ActionId = item.ActionId,
+                Stop = CopyStop(item.Stop!),
+            });
+        }
+
+        return EditResult.Done(next);
+    }
+
+    public static string? RejectPlanPath(string target, string planPath)
+    {
+        try
+        {
+            var left = Path.GetFullPath(target);
+            var right = Path.GetFullPath(planPath);
+            if (string.Equals(left, right, StringComparison.OrdinalIgnoreCase))
+                return "不能保存到计划文件";
+        }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            if (string.Equals(target, planPath, StringComparison.OrdinalIgnoreCase))
+                return "不能保存到计划文件";
+        }
+
+        return null;
+    }
+
+    static StopSpec CopyStop(StopSpec stop) => new()
+    {
+        Kind = stop.Kind,
+        ItemOrCurrencyId = stop.ItemOrCurrencyId,
+        Amount = stop.Amount,
+        SkillId = stop.SkillId,
+        Level = stop.Level,
+        Count = stop.Count,
+    };
 }
 
 public sealed class CascadeState

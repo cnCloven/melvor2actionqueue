@@ -12,6 +12,7 @@ internal sealed class QueueForm : UserControl
     private const int ProgressStrip = 36;
     private const int TopBar = 40;
     private const int DeleteColumn = 4;
+    private const string BlueprintFilter = "任务蓝图 (*.json)|*.json";
 
     private static readonly HashSet<string> InfiniteSkills = new(StringComparer.Ordinal)
     {
@@ -39,6 +40,8 @@ internal sealed class QueueForm : UserControl
     private readonly Button _add = new() { Text = "添加" };
     private readonly Button _start = new() { Text = "开始", AutoSize = true };
     private readonly Button _clear = new() { Text = "清除队列", AutoSize = true };
+    private readonly Button _saveBlueprint = new() { Text = "保存蓝图", AutoSize = true, Enabled = false };
+    private readonly Button _loadBlueprint = new() { Text = "载入蓝图", AutoSize = true };
     private readonly Label _status = new() { AutoSize = true, TextAlign = ContentAlignment.MiddleLeft, Margin = new Padding(12, 8, 0, 0) };
     private readonly ProgressBar _bar = new() { Minimum = 0, Maximum = 100, Dock = DockStyle.Fill, Style = ProgressBarStyle.Continuous };
     private readonly Label _barText = new() { Width = 120, TextAlign = ContentAlignment.MiddleRight, Dock = DockStyle.Right };
@@ -123,19 +126,36 @@ internal sealed class QueueForm : UserControl
         _endBox.Controls.Add(_add, 0, 1);
         _endBox.SetColumnSpan(_add, 2);
 
-        var topBar = new FlowLayoutPanel
+        var topBar = new TableLayoutPanel
         {
             Dock = DockStyle.Top,
             Height = TopBar,
-            FlowDirection = FlowDirection.LeftToRight,
-            WrapContents = false,
+            ColumnCount = 2,
+            RowCount = 1,
             Padding = new Padding(6, 6, 6, 0),
         };
+        topBar.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        topBar.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        topBar.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        var leftBar = new FlowLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            FlowDirection = FlowDirection.LeftToRight,
+            WrapContents = false,
+            Margin = new Padding(0),
+            Padding = new Padding(0),
+        };
         _start.Margin = new Padding(0, 0, 6, 0);
-        _clear.Margin = new Padding(0);
-        topBar.Controls.Add(_start);
-        topBar.Controls.Add(_clear);
-        topBar.Controls.Add(_status);
+        _clear.Margin = new Padding(0, 0, 6, 0);
+        _saveBlueprint.Margin = new Padding(0, 0, 6, 0);
+        _loadBlueprint.Margin = new Padding(0);
+        _loadBlueprint.Anchor = AnchorStyles.Right;
+        leftBar.Controls.Add(_start);
+        leftBar.Controls.Add(_clear);
+        leftBar.Controls.Add(_saveBlueprint);
+        leftBar.Controls.Add(_status);
+        topBar.Controls.Add(leftBar, 0, 0);
+        topBar.Controls.Add(_loadBlueprint, 1, 0);
 
         Controls.Add(_grid);
         Controls.Add(_editor);
@@ -163,6 +183,9 @@ internal sealed class QueueForm : UserControl
         _add.Click += (_, _) => AddSelected();
         _start.Click += (_, _) => StartQueue();
         _clear.Click += (_, _) => ClearQueue();
+        _saveBlueprint.Click += (_, _) => SaveBlueprint();
+        _loadBlueprint.Click += (_, _) => LoadBlueprint();
+        _grid.SelectionChanged += (_, _) => ApplySaveEnabled();
         _grid.CellContentClick += OnGridCellClick;
         _grid.MouseDown += OnGridMouseDown;
         _refresh.Tick += (_, _) =>
@@ -581,12 +604,17 @@ internal sealed class QueueForm : UserControl
             else
                 _grid.Rows[index].Selected = true;
         }
+
+        ApplySaveEnabled();
     }
+
+    private void ApplySaveEnabled() => _saveBlueprint.Enabled = SelectedIndices().Count > 0;
 
     private void ApplyEnabled()
     {
         var state = QueueUiState.Create(_location, _catalog != null, SelectedLeaf() != null && EndConditionFilled(), false);
         _add.Enabled = state.AddEnabled;
+        _loadBlueprint.Enabled = _catalog != null;
         if (!string.IsNullOrEmpty(state.Reason))
             _reason.Text = state.Reason;
         else if (_reason.Text is "找不到 Melvor2.exe" or "找到多份 Melvor2.exe" or "游戏还没报出动作")
@@ -686,6 +714,83 @@ internal sealed class QueueForm : UserControl
         PlanStore.Write(path, PlanEditor.Clear(plan));
         Reload(true);
         ApplyStartEnabled();
+    }
+
+    private static string BlueprintDirectory()
+    {
+        var directory = Path.Combine(AppContext.BaseDirectory, "blueprints");
+        Directory.CreateDirectory(directory);
+        return directory;
+    }
+
+    private void SaveBlueprint()
+    {
+        if (_location.ModDirectory == null)
+            return;
+        var planPath = Path.Combine(_location.ModDirectory, "plans.json");
+        var plan = PlanStore.Read(planPath);
+        if (plan == null)
+        {
+            _reason.Text = "计划文件读不了";
+            return;
+        }
+
+        var taken = BlueprintEditor.TryTake(plan, SelectedIndices());
+        if (!taken.Ok || taken.Blueprint == null)
+        {
+            _reason.Text = taken.Error ?? "选中的任务已经不在队列里";
+            return;
+        }
+
+        using var dialog = new SaveFileDialog
+        {
+            Filter = BlueprintFilter,
+            InitialDirectory = BlueprintDirectory(),
+            FileName = "蓝图.json",
+            OverwritePrompt = true,
+        };
+        if (dialog.ShowDialog(FindForm()) != DialogResult.OK)
+            return;
+
+        var rejected = BlueprintEditor.RejectPlanPath(dialog.FileName, planPath);
+        if (rejected != null)
+        {
+            _reason.Text = rejected;
+            return;
+        }
+
+        BlueprintStore.Write(dialog.FileName, taken.Blueprint);
+    }
+
+    private void LoadBlueprint()
+    {
+        if (_location.ModDirectory == null)
+            return;
+        using var dialog = new OpenFileDialog
+        {
+            Filter = BlueprintFilter,
+            InitialDirectory = BlueprintDirectory(),
+        };
+        if (dialog.ShowDialog(FindForm()) != DialogResult.OK)
+            return;
+
+        var planPath = Path.Combine(_location.ModDirectory, "plans.json");
+        var plan = PlanStore.Read(planPath);
+        if (plan == null)
+        {
+            _reason.Text = "计划文件读不了";
+            return;
+        }
+
+        var edited = BlueprintEditor.TryAppend(plan, _catalog, BlueprintStore.Read(dialog.FileName));
+        if (!edited.Ok || edited.Plan == null)
+        {
+            _reason.Text = edited.Error ?? "这个蓝图打不开";
+            return;
+        }
+
+        PlanStore.Write(planPath, edited.Plan);
+        Reload(true);
     }
 
     private void OnGridMouseDown(object? sender, MouseEventArgs e)

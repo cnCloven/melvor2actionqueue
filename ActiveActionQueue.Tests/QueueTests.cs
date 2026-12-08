@@ -2036,3 +2036,205 @@ public sealed class ProgressTests
         public long GetQuantity(object item) => Amount;
     }
 }
+
+public sealed class BlueprintTests
+{
+    static CatalogNode[] Catalog() => new[]
+    {
+        new CatalogNode
+        {
+            Id = "woodcutting",
+            Name = "伐木",
+            Children = { CatalogNode.Leaf("oak", "橡木"), CatalogNode.Leaf("tin", "锡") },
+        },
+    };
+
+    static QueuePlan Sample() => new()
+    {
+        Paused = true,
+        Started = true,
+        Index = 0,
+        Items =
+        {
+            new PlanItem { ActionId = "oak", Stop = new StopSpec { Kind = StopKind.Level, SkillId = "woodcutting", Level = 40 } },
+            new PlanItem { ActionId = "tin", Stop = new StopSpec { Kind = StopKind.CraftCount, Count = 3 } },
+            new PlanItem { ActionId = "oak", Stop = new StopSpec { Kind = StopKind.Forever } },
+        },
+    };
+
+    static BlueprintFile Three() => new()
+    {
+        Version = 1,
+        Items =
+        {
+            new BlueprintItem { ActionId = "oak", Stop = new StopSpec { Kind = StopKind.Level, SkillId = "woodcutting", Level = 40 } },
+            new BlueprintItem { ActionId = "tin", Stop = new StopSpec { Kind = StopKind.Forever } },
+            new BlueprintItem { ActionId = "oak", Stop = new StopSpec { Kind = StopKind.Exhaust } },
+        },
+    };
+
+    [Fact]
+    public void RoundTrip_WritesVersionAndOmitsEmptyStopFields()
+    {
+        var root = Directory.CreateTempSubdirectory("melvor-blueprint");
+        try
+        {
+            var path = Path.Combine(root.FullName, "蓝图.json");
+            var blueprint = new BlueprintFile
+            {
+                Version = 1,
+                Items =
+                {
+                    new BlueprintItem { ActionId = "oak", Stop = new StopSpec { Kind = StopKind.Level, SkillId = "woodcutting", Level = 40 } },
+                    new BlueprintItem { ActionId = "tin", Stop = new StopSpec { Kind = StopKind.Forever } },
+                },
+            };
+            BlueprintStore.Write(path, blueprint);
+            var json = File.ReadAllText(path);
+            Assert.Contains("\"version\": 1", json, StringComparison.Ordinal);
+            Assert.Contains("\"kind\": \"level\"", json, StringComparison.Ordinal);
+            Assert.Contains("\"kind\": \"forever\"", json, StringComparison.Ordinal);
+            Assert.DoesNotContain("amount", json, StringComparison.Ordinal);
+            Assert.DoesNotContain("paused", json, StringComparison.Ordinal);
+            Assert.DoesNotContain("started", json, StringComparison.Ordinal);
+            Assert.DoesNotContain("\"index\"", json, StringComparison.Ordinal);
+
+            var read = BlueprintStore.Read(path)!;
+            var levelStop = read.Items[0].Stop!;
+            var foreverStop = read.Items[1].Stop!;
+            Assert.Equal(1, read.Version);
+            Assert.Equal(StopKind.Level, levelStop.Kind);
+            Assert.Equal(40, levelStop.Level);
+            Assert.Equal("woodcutting", levelStop.SkillId);
+            Assert.Equal(StopKind.Forever, foreverStop.Kind);
+            Assert.Null(foreverStop.Level);
+        }
+        finally
+        {
+            root.Delete(true);
+        }
+    }
+
+    [Fact]
+    public void TryTake_KeepsTableOrder_AndRejectsOutOfRange()
+    {
+        var plan = Sample();
+        var taken = BlueprintEditor.TryTake(plan, new[] { 2, 0 });
+        Assert.True(taken.Ok);
+        var blueprint = taken.Blueprint!;
+        var firstStop = blueprint.Items[0].Stop!;
+        var thirdStop = blueprint.Items[1].Stop!;
+        Assert.Equal(new[] { "oak", "oak" }, blueprint.Items.Select(item => item.ActionId).ToArray());
+        Assert.Equal(StopKind.Level, firstStop.Kind);
+        Assert.Equal(40, firstStop.Level);
+        Assert.Equal(StopKind.Forever, thirdStop.Kind);
+        Assert.Equal(1, blueprint.Version);
+
+        var missed = BlueprintEditor.TryTake(plan, new[] { 0, 3 });
+        Assert.False(missed.Ok);
+        Assert.Null(missed.Blueprint);
+        Assert.Equal("选中的任务已经不在队列里", missed.Error);
+        Assert.Equal(3, plan.Items.Count);
+        Assert.Equal(0, plan.Index);
+    }
+
+    [Fact]
+    public void TryAppend_AddsAfterExisting_AndKeepsPlace()
+    {
+        var plan = new QueuePlan
+        {
+            Paused = true,
+            Started = true,
+            Index = 0,
+            Items =
+            {
+                new PlanItem { ActionId = "oak", Stop = new StopSpec { Kind = StopKind.Forever } },
+                new PlanItem { ActionId = "tin", Stop = new StopSpec { Kind = StopKind.Exhaust } },
+            },
+        };
+        var edited = BlueprintEditor.TryAppend(plan, Catalog(), Three());
+        Assert.True(edited.Ok);
+        Assert.Equal(new[] { "oak", "tin", "oak", "tin", "oak" }, edited.Plan!.Items.Select(item => item.ActionId).ToArray());
+        Assert.Equal(StopKind.Forever, edited.Plan.Items[0].Stop.Kind);
+        Assert.Equal(StopKind.Level, edited.Plan.Items[2].Stop.Kind);
+        Assert.Equal(StopKind.Forever, edited.Plan.Items[3].Stop.Kind);
+        Assert.Equal(StopKind.Exhaust, edited.Plan.Items[4].Stop.Kind);
+        Assert.True(edited.Plan.Paused);
+        Assert.True(edited.Plan.Started);
+        Assert.Equal(0, edited.Plan.Index);
+        Assert.Equal(2, plan.Items.Count);
+
+        var duplicate = BlueprintEditor.TryAppend(plan, Catalog(), new BlueprintFile
+        {
+            Version = 1,
+            Items = { new BlueprintItem { ActionId = "oak", Stop = new StopSpec { Kind = StopKind.Forever } } },
+        });
+        Assert.True(duplicate.Ok);
+        Assert.Equal(new[] { "oak", "tin", "oak" }, duplicate.Plan!.Items.Select(item => item.ActionId).ToArray());
+        Assert.Equal(StopKind.Forever, duplicate.Plan.Items[2].Stop.Kind);
+    }
+
+    [Fact]
+    public void TryAppend_RejectsTheWholeFile()
+    {
+        var plan = Sample();
+        var catalog = Catalog();
+
+        Assert.Equal("这个蓝图打不开", BlueprintEditor.TryAppend(plan, catalog, null).Error);
+        Assert.Equal("这个蓝图打不开", BlueprintEditor.TryAppend(plan, catalog, new BlueprintFile { Version = 2, Items = Three().Items }).Error);
+        Assert.Equal("这份蓝图里没有任务", BlueprintEditor.TryAppend(plan, catalog, new BlueprintFile { Version = 1 }).Error);
+        Assert.Equal("游戏还没报出动作", BlueprintEditor.TryAppend(plan, null, Three()).Error);
+
+        var missingStop = Three();
+        missingStop.Items[1].Stop = null;
+        Assert.Equal("第 2 件没有结束条件", BlueprintEditor.TryAppend(plan, catalog, missingStop).Error);
+
+        var unknownKind = Three();
+        unknownKind.Items[0].Stop = new StopSpec { Kind = (StopKind)99 };
+        Assert.Equal("第 1 件的结束条件不认识", BlueprintEditor.TryAppend(plan, catalog, unknownKind).Error);
+
+        var missingLeaf = Three();
+        missingLeaf.Items[1].ActionId = "missing";
+        Assert.Equal("第 2 件不在目录里：missing", BlueprintEditor.TryAppend(plan, catalog, missingLeaf).Error);
+
+        Assert.Equal(3, plan.Items.Count);
+        Assert.Equal(0, plan.Index);
+        Assert.True(plan.Started);
+
+        var root = Directory.CreateTempSubdirectory("melvor-blueprint-bad");
+        try
+        {
+            var path = Path.Combine(root.FullName, "broken.json");
+            File.WriteAllText(path, "{");
+            Assert.Null(BlueprintStore.Read(path));
+            File.WriteAllText(path, """{ "version": 1, "items": [ { "actionId": "oak", "stop": { "kind": "nope" } } ] }""");
+            Assert.Null(BlueprintStore.Read(path));
+        }
+        finally
+        {
+            root.Delete(true);
+        }
+    }
+
+    [Fact]
+    public void RejectPlanPath_BlocksTheLivePlan_AllowsAnotherFile()
+    {
+        var root = Directory.CreateTempSubdirectory("melvor-blueprint-path");
+        try
+        {
+            var planPath = Path.Combine(root.FullName, "plans.json");
+            var other = Path.Combine(root.FullName, "other.json");
+            Assert.Equal("不能保存到计划文件", BlueprintEditor.RejectPlanPath(Path.Combine(root.FullName, "PLANS.JSON"), planPath));
+            Assert.Null(BlueprintEditor.RejectPlanPath(other, planPath));
+
+            var blueprint = Three();
+            BlueprintStore.Write(other, blueprint);
+            var read = BlueprintStore.Read(other)!;
+            Assert.Equal(3, read.Items.Count);
+        }
+        finally
+        {
+            root.Delete(true);
+        }
+    }
+}

@@ -65,6 +65,43 @@ internal static class LayoutCheck
             if (startBounds.Top > client.Top + 16)
                 return Fail("开始不在窗口第一行");
 
+            var save = All(form).First(control => control.Text == "保存蓝图");
+            var load = All(form).First(control => control.Text == "载入蓝图");
+            var saveBounds = ScreenBounds(save);
+            var loadBounds = ScreenBounds(load);
+            if (save.Enabled)
+                return Fail("空表时保存蓝图仍可点");
+            if (saveBounds.Left < clearBounds.Right - 2 || Math.Abs(saveBounds.Top - clearBounds.Top) > 8)
+                return Fail("保存蓝图不在清除队列右侧");
+            if (loadBounds.Top > client.Top + 16 || loadBounds.Left < saveBounds.Right - 2)
+                return Fail("载入蓝图不在第一行保存蓝图右侧");
+            if (!load.Enabled)
+                return Fail("有目录时载入蓝图不可点");
+
+            var bareRoot = Directory.CreateTempSubdirectory("melvor-layout-bare");
+            try
+            {
+                var bareExe = Path.Combine(bareRoot.FullName, "Melvor2.exe");
+                File.WriteAllBytes(bareExe, Array.Empty<byte>());
+                var bareQueue = new QueueForm(new GameLocation(bareExe, null)) { Dock = DockStyle.Fill };
+                using var bareForm = new Form
+                {
+                    ClientSize = new Size(760, bareQueue.RequestedHeight),
+                    StartPosition = FormStartPosition.Manual,
+                    Location = new Point(-2400, -2000),
+                };
+                bareForm.Controls.Add(bareQueue);
+                bareForm.Show();
+                Application.DoEvents();
+                var bareLoad = All(bareForm).First(control => control.Text == "载入蓝图");
+                if (bareLoad.Enabled)
+                    return Fail("没有目录时载入蓝图仍可点");
+            }
+            finally
+            {
+                bareRoot.Delete(true);
+            }
+
             var levelBounds = ScreenBounds(level);
             var countBounds = ScreenBounds(count);
             var foreverBounds = ScreenBounds(forever);
