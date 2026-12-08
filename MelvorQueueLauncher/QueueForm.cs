@@ -239,6 +239,11 @@ internal sealed class QueueForm : UserControl
         ApplyStartEnabled();
     }
 
+    private static Color SelectedTone(Color back) => Color.FromArgb(
+        (back.R + 64) / 2,
+        (back.G + 112) / 2,
+        (back.B + 184) / 2);
+
     private static Font OpenMono()
     {
         var font = new Font("Cascadia Mono", 10F);
@@ -263,7 +268,7 @@ internal sealed class QueueForm : UserControl
         _grid.ColumnHeadersDefaultCellStyle.Font = UiFont;
         _grid.DefaultCellStyle.BackColor = Paper;
         _grid.DefaultCellStyle.ForeColor = InkText;
-        _grid.DefaultCellStyle.SelectionBackColor = Paper;
+        _grid.DefaultCellStyle.SelectionBackColor = SelectedTone(Paper);
         _grid.DefaultCellStyle.SelectionForeColor = InkText;
         _grid.DefaultCellStyle.Font = UiFont;
     }
@@ -616,7 +621,7 @@ internal sealed class QueueForm : UserControl
             var fore = mark == "已结束" ? Ash : InkText;
             row.DefaultCellStyle.BackColor = back;
             row.DefaultCellStyle.ForeColor = fore;
-            row.DefaultCellStyle.SelectionBackColor = back;
+            row.DefaultCellStyle.SelectionBackColor = SelectedTone(back);
             row.DefaultCellStyle.SelectionForeColor = fore;
         }
 

@@ -222,6 +222,8 @@ internal static class LayoutCheck
                 var current = progressGrid.Rows[0].DefaultCellStyle;
                 if (!IsGreen(current.BackColor))
                     return Fail("当前行不是绿色 " + current.BackColor);
+                if (!SelectionStandsOut(current))
+                    return Fail("选中的当前行看不出来 " + current.SelectionBackColor + " / " + current.BackColor);
                 var indexFont = progressGrid.Columns[0].DefaultCellStyle.Font;
                 var pathFont = progressGrid.Columns[1].DefaultCellStyle.Font;
                 if (indexFont == null || (indexFont.Name != "Cascadia Mono" && indexFont.Name != "Consolas"))
@@ -259,6 +261,8 @@ internal static class LayoutCheck
                     return Fail("已结束行不是灰字或铺了浅底 " + done.ForeColor + " / " + done.BackColor);
                 if (!IsAmber(paused.BackColor))
                     return Fail("暂停行不是琥珀色 " + paused.BackColor);
+                if (!SelectionStandsOut(done) || !SelectionStandsOut(paused))
+                    return Fail("选中行看不出来 " + done.SelectionBackColor + " / " + paused.SelectionBackColor);
             }
             finally
             {
@@ -272,6 +276,14 @@ internal static class LayoutCheck
         {
             root.Delete(true);
         }
+    }
+
+    static bool SelectionStandsOut(DataGridViewCellStyle style)
+    {
+        var back = style.BackColor;
+        var selected = style.SelectionBackColor;
+        var delta = Math.Abs(selected.R - back.R) + Math.Abs(selected.G - back.G) + Math.Abs(selected.B - back.B);
+        return selected.ToArgb() != back.ToArgb() && delta >= 48 && selected.B > selected.R;
     }
 
     static bool IsDark(Color color) => Luma(color) < 80;
