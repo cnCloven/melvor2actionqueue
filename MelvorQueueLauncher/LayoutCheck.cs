@@ -7,6 +7,11 @@ internal static class LayoutCheck
     internal static int Run()
     {
         var root = Directory.CreateTempSubdirectory("melvor-layout");
+        var bookPath = Path.Combine(AppContext.BaseDirectory, "RecipeBook.json");
+        var previousBook = File.Exists(bookPath) ? File.ReadAllText(bookPath) : null;
+        File.WriteAllText(bookPath, """
+            {"build":"layout","recipes":[{"id":"MelvorBase:ArrowShaft","actionId":"MelvorBase:ArrowShaft","skillId":"MelvorBase:Fletching","skillName":"弓匠","name":"箭杆","fixed":true,"batch":20},{"id":"missing","actionId":"missing-action","name":"不在目录"}]}
+            """);
         try
         {
             var exe = Path.Combine(root.FullName, "Melvor2.exe");
@@ -21,6 +26,12 @@ internal static class LayoutCheck
                     Id = "MelvorBase:Woodcutting",
                     Name = "伐木",
                     Children = { CatalogNode.Leaf("oak", "普通树") },
+                },
+                new CatalogNode
+                {
+                    Id = "MelvorBase:Fletching",
+                    Name = "弓匠",
+                    Children = { new CatalogNode { Id = "MelvorBase:ArrowShaft", Name = "箭杆", Level = 5 } },
                 },
                 new CatalogNode
                 {
@@ -154,16 +165,9 @@ internal static class LayoutCheck
                 return Fail("添加不在表格右侧 " + addBounds + " grid " + gridBounds);
             if (!client.Contains(foreverBounds))
                 return Fail("无限超出窗口 " + foreverBounds + " client " + client);
-            var note = All(form).First(control => control.Name == "BuiltinNote");
-            var noteHeight = note.Height;
-            note.Text = new string('材', 400);
-            Application.DoEvents();
-            if (note.Height != noteHeight || form.ClientSize.Height != heightBefore)
-                return Fail("说明把窗口撑高");
-            var applyBuiltin = All(form).First(control => control.Text == "套用");
-            if (!client.Contains(ScreenBounds(applyBuiltin)))
-                return Fail("套用超出窗口");
-            if (form.ClientSize.Height != heightBefore)
+            if (All(form).Any(control => control.Text == "套用"))
+                return Fail("套用还在");
+            if (form.ClientSize.Height != 560 || form.ClientSize.Height != heightBefore)
                 return Fail("展开子级后窗口变高");
             var hiddenLevel = All(form).FirstOrDefault(control => control.Text == "子级2");
             if (hiddenLevel is { Visible: true, Height: > 0 })
@@ -193,6 +197,83 @@ internal static class LayoutCheck
                 return Fail("耗尽旁边不该有输入框");
             if (FailIfNotExclusive(reach, consume, reach, exhaust) is int materialExclusive && materialExclusive != 0)
                 return materialExclusive;
+
+            var builtin = (CheckBox)All(form).First(control => control.Text == "内置配方");
+            if (builtin.Checked)
+                return Fail("内置配方一开始就勾着");
+            builtin.Checked = true;
+            Application.DoEvents();
+            if (!builtin.Checked)
+                return Fail("点了内置配方却没勾上");
+            if (skill.Items.Cast<object>().Any(item => item.ToString()?.Contains("伐木", StringComparison.Ordinal) == true))
+                return Fail("内置配方仍列出伐木");
+            if (skill.Items.Cast<object>().Any(item => item.ToString()?.Contains("不在目录", StringComparison.Ordinal) == true))
+                return Fail("目录里没有的配方仍列出");
+            if (skill.Items.Count == 0 || skill.Items[0]?.ToString()?.Contains("弓匠", StringComparison.Ordinal) != true)
+                return Fail("内置配方没有弓匠");
+            skill.SelectedIndex = 0;
+            Application.DoEvents();
+            if (add.Enabled)
+                return Fail("没选到叶子时添加仍可点");
+            var shaft = All(form).OfType<ComboBox>().First(box => box.Visible && box.Name != "ManualSkill");
+            var shaftIndex = -1;
+            for (var i = 0; i < shaft.Items.Count; i++)
+            {
+                if (shaft.Items[i]?.ToString()?.Contains("箭杆 (Lv 5)", StringComparison.Ordinal) == true)
+                    shaftIndex = i;
+            }
+            if (shaftIndex < 0)
+                return Fail("箭杆没有按等级显示");
+            shaft.SelectedIndex = shaftIndex;
+            Application.DoEvents();
+            var total = All(form).First(control => control.Visible && control.Text == "总数量");
+            var grade = All(form).First(control => control.Visible && control.Text == "总等级");
+            var open = All(form).First(control => control.Visible && control.Text == "无限" && control != forever);
+            var totalBounds = ScreenBounds(total);
+            var gradeBounds = ScreenBounds(grade);
+            var openBounds = ScreenBounds(open);
+            if (gradeBounds.Top < totalBounds.Bottom - 2 || openBounds.Top < gradeBounds.Bottom - 2)
+                return Fail("内置结束条件没有纵向排列");
+            if (!client.Contains(openBounds))
+                return Fail("内置无限超出窗口");
+            var visibleBoxes = All(form).OfType<TextBox>().Where(box => box.Visible).Select(ScreenBounds).ToList();
+            if (!visibleBoxes.Any(box => Beside(totalBounds, box)) || !visibleBoxes.Any(box => Beside(gradeBounds, box)))
+                return Fail("总数量或总等级右侧没有输入框");
+            if (visibleBoxes.Any(box => Beside(openBounds, box)))
+                return Fail("内置无限旁边不该有输入框");
+            if (add.Enabled)
+                return Fail("总数量空着时添加仍可点");
+            var totalBox = All(form).OfType<TextBox>().First(box => box.Visible && Beside(totalBounds, ScreenBounds(box)));
+            totalBox.Text = "0";
+            Application.DoEvents();
+            if (add.Enabled)
+                return Fail("总数量为 0 时添加仍可点");
+            if (FailIfNotExclusive(grade, total, grade, open) is int builtinExclusive && builtinExclusive != 0)
+                return builtinExclusive;
+            ((RadioButton)open).PerformClick();
+            Application.DoEvents();
+            if (!add.Enabled)
+                return Fail("无限不能添加");
+            ((Button)add).PerformClick();
+            Application.DoEvents();
+            var written = PlanStore.Read(Path.Combine(mod, "plans.json"));
+            if (written == null || written.Items.Count != 1 || written.Items[0].ActionId != "MelvorBase:ArrowShaft" || written.Items[0].Stop.Kind != StopKind.Forever)
+                return Fail("内置配方没有只添加一件无限");
+
+            builtin.Checked = false;
+            Application.DoEvents();
+            if (builtin.Checked)
+                return Fail("再点一次内置配方仍勾着");
+            for (var i = 0; i < skill.Items.Count; i++)
+            {
+                if (skill.Items[i]?.ToString()?.Contains("伐木", StringComparison.Ordinal) == true)
+                    skill.SelectedIndex = i;
+            }
+            Application.DoEvents();
+            if (!All(form).Any(control => control.Visible && control.Text == "等级"))
+                return Fail("回到手选后没有等级");
+            if (All(form).Any(control => control.Visible && control.Text == "总数量"))
+                return Fail("回到手选后仍显示总数量");
 
             var status = All(form).FirstOrDefault(control => control.Text == "启动器已运行");
             if (status == null)
@@ -284,6 +365,10 @@ internal static class LayoutCheck
         finally
         {
             root.Delete(true);
+            if (previousBook == null)
+                File.Delete(bookPath);
+            else
+                File.WriteAllText(bookPath, previousBook);
         }
     }
 

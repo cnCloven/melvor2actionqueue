@@ -27,8 +27,22 @@ public class RecipePlanTests
         Recipe("MelvorBase:ArrowShaft", "MelvorBase:Fletching", "箭杆", "MelvorBase:ArrowShaft", 20, ("MelvorBase:NormalLog", "普通原木", 1)),
     ];
 
+    static RecipeDef Unfixed(string id, string skill, string name, string product)
+    {
+        var recipe = Recipe(id, skill, name, product, 1);
+        recipe.Fixed = false;
+        return recipe;
+    }
+
     static int CountOf(ExpandResult result, string actionId)
         => result.Tasks.Single(task => task.ActionId == actionId).Count;
+
+    static PlannedTask BankOf(ExpandResult result, string actionId)
+    {
+        var task = result.Tasks.Single(task => task.ActionId == actionId);
+        Assert.Equal(StopKind.Quantity, task.Kind);
+        return task;
+    }
 
     static int IndexOf(ExpandResult result, string actionId)
         => result.Tasks.FindIndex(task => task.ActionId == actionId);
@@ -45,7 +59,7 @@ public class RecipePlanTests
     }
 
     [Fact]
-    public void IronArrows5_BringsFeatherAndOre_AndKeepsTheCrafts()
+    public void IronArrows5_MinesOreBeforeTheBar_AndStillBringsFeathers()
     {
         var book = new List<RecipeDef>
         {
@@ -53,6 +67,7 @@ public class RecipePlanTests
             Recipe("MelvorBase:ArrowShaft", "MelvorBase:Fletching", "箭杆", "MelvorBase:ArrowShaft", 20, ("MelvorBase:NormalLog", "普通原木", 1)),
             Recipe("MelvorBase:HeadlessArrows", "MelvorBase:Fletching", "无头箭", "MelvorBase:HeadlessArrows", 10,
                 ("MelvorBase:ArrowShaft", "箭杆", 10), ("MelvorBase:Feathers", "羽毛", 1)),
+            Unfixed("MelvorBase:IronOre", "MelvorBase:Mining", "铁矿", "MelvorBase:IronOre"),
             Recipe("MelvorBase:IronBar", "MelvorBase:Smithing", "铁条", "MelvorBase:IronBar", 1, ("MelvorBase:IronOre", "铁矿", 1)),
             Recipe("MelvorBase:IronArrowtips", "MelvorBase:Smithing", "铁制箭头", "MelvorBase:IronArrowtips", 10, ("MelvorBase:IronBar", "铁条", 1)),
             Recipe("MelvorBase:IronArrows", "MelvorBase:Fletching", "铁制箭矢", "MelvorBase:IronArrows", 4,
@@ -66,14 +81,113 @@ public class RecipePlanTests
         Assert.Equal(1, CountOf(result, "MelvorBase:IronBar"));
         Assert.Equal(1, CountOf(result, "MelvorBase:IronArrowtips"));
         Assert.Equal(1, CountOf(result, "MelvorBase:HeadlessArrows"));
-        Assert.DoesNotContain(result.Tasks, task => task.ActionId is "MelvorBase:Feathers" or "MelvorBase:IronOre");
+        var ore = BankOf(result, "MelvorBase:IronOre");
+        Assert.Equal("MelvorBase:IronOre", ore.ItemId);
+        Assert.Equal(1, ore.Amount);
+        Assert.DoesNotContain(result.Tasks, task => task.ActionId == "MelvorBase:Feathers");
         Assert.Contains(result.Bring, item => item.Name == "羽毛" && item.Quantity == 1);
-        Assert.Contains(result.Bring, item => item.Name == "铁矿" && item.Quantity == 1);
+        Assert.DoesNotContain(result.Bring, item => item.Name == "铁矿");
+        Assert.True(IndexOf(result, "MelvorBase:IronOre") < IndexOf(result, "MelvorBase:IronBar"));
         Assert.True(IndexOf(result, "MelvorBase:NormalTree") < IndexOf(result, "MelvorBase:ArrowShaft"));
         Assert.True(IndexOf(result, "MelvorBase:ArrowShaft") < IndexOf(result, "MelvorBase:HeadlessArrows"));
         Assert.True(IndexOf(result, "MelvorBase:IronBar") < IndexOf(result, "MelvorBase:IronArrowtips"));
         Assert.True(IndexOf(result, "MelvorBase:HeadlessArrows") < IndexOf(result, "MelvorBase:IronArrows"));
         Assert.True(IndexOf(result, "MelvorBase:IronArrowtips") < IndexOf(result, "MelvorBase:IronArrows"));
+    }
+
+    [Fact]
+    public void SameOre_IsOneBankTarget_WithTheSum()
+    {
+        var book = new List<RecipeDef>
+        {
+            Unfixed("MelvorBase:IronOre", "MelvorBase:Mining", "铁矿", "MelvorBase:IronOre"),
+            Recipe("MelvorBase:A", "MelvorBase:Smithing", "甲", "MelvorBase:A", 1, ("MelvorBase:IronOre", "铁矿", 2)),
+            Recipe("MelvorBase:B", "MelvorBase:Smithing", "乙", "MelvorBase:B", 1, ("MelvorBase:IronOre", "铁矿", 3)),
+            Recipe("MelvorBase:Pack", "MelvorBase:Smithing", "一套", "MelvorBase:Pack", 1,
+                ("MelvorBase:A", "甲", 1), ("MelvorBase:B", "乙", 1)),
+        };
+        var result = RecipeExpand.Expand(book, "MelvorBase:Pack", 1);
+        Assert.Equal(1, result.Tasks.Count(task => task.ActionId == "MelvorBase:IronOre"));
+        Assert.Equal(5, BankOf(result, "MelvorBase:IronOre").Amount);
+        Assert.True(IndexOf(result, "MelvorBase:IronOre") < IndexOf(result, "MelvorBase:A"));
+        Assert.True(IndexOf(result, "MelvorBase:IronOre") < IndexOf(result, "MelvorBase:B"));
+    }
+
+    [Fact]
+    public void ExtraUnfixedLog_DoesNotReplaceTheTree()
+    {
+        var book = ArrowChain();
+        book.Add(Unfixed("MelvorBase:Chamomile", "MelvorBase:Farming", "洋甘菊", "MelvorBase:NormalLog"));
+        var result = RecipeExpand.Expand(book, "MelvorBase:ArrowShaft", 25);
+        Assert.True(result.Ok);
+        Assert.Equal(2, CountOf(result, "MelvorBase:NormalTree"));
+        Assert.Equal(StopKind.CraftCount, result.Tasks.Single(task => task.ActionId == "MelvorBase:NormalTree").Kind);
+        Assert.DoesNotContain(result.Tasks, task => task.ActionId == "MelvorBase:Chamomile");
+        Assert.Empty(result.Bring);
+    }
+
+    [Fact]
+    public void Coal_MinesTheNamedVein_NotDenseCoal()
+    {
+        var book = new List<RecipeDef>
+        {
+            Unfixed("MelvorBase:Coal", "MelvorBase:Mining", "煤炭", "MelvorBase:Coal"),
+            Unfixed("MelvorBase:DenseCoal", "MelvorBase:Mining", "密集煤矿", "MelvorBase:Coal"),
+            Recipe("MelvorBase:SteelBar", "MelvorBase:Smithing", "钢条", "MelvorBase:SteelBar", 1, ("MelvorBase:Coal", "煤炭", 4)),
+        };
+        var result = RecipeExpand.Expand(book, "MelvorBase:SteelBar", 1);
+        Assert.True(result.Ok);
+        Assert.Equal(4, BankOf(result, "MelvorBase:Coal").Amount);
+        Assert.Equal("MelvorBase:Coal", BankOf(result, "MelvorBase:Coal").ItemId);
+        Assert.DoesNotContain(result.Tasks, task => task.ActionId == "MelvorBase:DenseCoal");
+        Assert.DoesNotContain(result.Bring, item => item.Name == "煤炭");
+        Assert.True(IndexOf(result, "MelvorBase:Coal") < IndexOf(result, "MelvorBase:SteelBar"));
+    }
+
+    [Fact]
+    public void Stone_WithThreeVeins_IsBrought()
+    {
+        var book = new List<RecipeDef>
+        {
+            Unfixed("MelvorBase:Stone", "MelvorBase:Mining", "石头", "MelvorBase:Stone"),
+            Unfixed("MelvorBase:IcyDoorway", "MelvorBase:Mining", "寒冰之门", "MelvorBase:Stone"),
+            Unfixed("MelvorBase:StoneDebris", "MelvorBase:Mining", "碎石堆", "MelvorBase:Stone"),
+            Recipe("MelvorBase:Wall", "MelvorBase:Crafting", "墙", "MelvorBase:Wall", 1, ("MelvorBase:Stone", "石头", 6)),
+        };
+        var result = RecipeExpand.Expand(book, "MelvorBase:Wall", 1);
+        Assert.DoesNotContain(result.Tasks, task => task.ActionId is "MelvorBase:Stone" or "MelvorBase:IcyDoorway" or "MelvorBase:StoneDebris");
+        Assert.Contains(result.Bring, item => item.Name == "石头" && item.Quantity == 6);
+    }
+
+    [Fact]
+    public void BankGather_BringsItsOwnInputsOnce_WithoutExpandingThem()
+    {
+        var ore = Unfixed("MelvorBase:IronOre", "MelvorBase:Mining", "铁矿", "MelvorBase:IronOre");
+        ore.Inputs.Add(new RecipeCost { ItemId = "MelvorBase:Pick", Name = "镐", Quantity = 1 });
+        ore.Currencies.Add(new RecipeCost { ItemId = "MelvorBase:GoldPieces", Name = "金币", Quantity = 2 });
+        var book = new List<RecipeDef>
+        {
+            ore,
+            Recipe("MelvorBase:IronBar", "MelvorBase:Smithing", "铁条", "MelvorBase:IronBar", 1, ("MelvorBase:IronOre", "铁矿", 5)),
+        };
+        var result = RecipeExpand.Expand(book, "MelvorBase:IronBar", 1);
+        Assert.Equal(5, BankOf(result, "MelvorBase:IronOre").Amount);
+        Assert.Contains(result.Bring, item => item.Name == "镐" && item.Quantity == 1);
+        Assert.Contains(result.Bring, item => item.Name == "金币" && item.Quantity == 2);
+        Assert.DoesNotContain(result.Tasks, task => task.ActionId == "MelvorBase:Pick");
+    }
+
+    [Fact]
+    public void BankTarget_PastIntMax_FailsTheWholeExpand()
+    {
+        var book = new List<RecipeDef>
+        {
+            Unfixed("MelvorBase:IronOre", "MelvorBase:Mining", "铁矿", "MelvorBase:IronOre"),
+            Recipe("MelvorBase:IronBar", "MelvorBase:Smithing", "铁条", "MelvorBase:IronBar", 1, ("MelvorBase:IronOre", "铁矿", int.MaxValue)),
+        };
+        var result = RecipeExpand.Expand(book, "MelvorBase:IronBar", 2);
+        Assert.False(result.Ok);
+        Assert.Empty(result.Tasks);
     }
 
     [Fact]
@@ -210,6 +324,63 @@ public class RecipePlanTests
     }
 
     [Fact]
+    public void Apply_WritesBankQuantityForOre_AndCraftCountForTheBar()
+    {
+        var book = new List<RecipeDef>
+        {
+            Unfixed("MelvorBase:IronOre", "MelvorBase:Mining", "铁矿", "MelvorBase:IronOre"),
+            Recipe("MelvorBase:IronBar", "MelvorBase:Smithing", "铁条", "MelvorBase:IronBar", 1, ("MelvorBase:IronOre", "铁矿", 1)),
+        };
+        var plan = new QueuePlan
+        {
+            Started = true,
+            Index = 0,
+            Paused = true,
+            Items = { new PlanItem { ActionId = "old", Stop = new StopSpec { Kind = StopKind.Forever } } },
+        };
+        var expanded = RecipeExpand.Expand(book, "MelvorBase:IronBar", 1);
+        var catalog = book.Select(recipe => CatalogNode.Leaf(recipe.ActionId, recipe.Name)).ToList();
+        var edited = BuiltinApply.TryApply(plan, catalog, "1", expanded);
+        Assert.True(edited.Ok);
+        Assert.Equal(0, edited.Plan!.Index);
+        Assert.True(edited.Plan.Paused);
+        Assert.Equal("old", edited.Plan.Items[0].ActionId);
+        var ore = edited.Plan.Items[1];
+        Assert.Equal("MelvorBase:IronOre", ore.ActionId);
+        Assert.Equal(StopKind.Quantity, ore.Stop.Kind);
+        Assert.Equal("MelvorBase:IronOre", ore.Stop.ItemOrCurrencyId);
+        Assert.Equal(1, ore.Stop.Amount);
+        Assert.Equal(StopKind.CraftCount, edited.Plan.Items[2].Stop.Kind);
+        Assert.Equal(1, edited.Plan.Items[2].Stop.Count);
+    }
+
+    [Fact]
+    public void Apply_RejectsABankTargetThatDoesNotFit()
+    {
+        var plan = new QueuePlan
+        {
+            Started = true,
+            Index = 1,
+            Items = { new PlanItem { ActionId = "keep" }, new PlanItem { ActionId = "stay" } },
+        };
+        var catalog = new[] { CatalogNode.Leaf("MelvorBase:IronOre", "铁矿") };
+        foreach (var amount in new long[] { 0, -1, (long)int.MaxValue + 1 })
+        {
+            var expanded = ExpandResult.Done(
+                new List<PlannedTask>
+                {
+                    new() { ActionId = "MelvorBase:IronOre", Kind = StopKind.Quantity, ItemId = "MelvorBase:IronOre", Amount = amount },
+                },
+                new List<BringItem>());
+            var edited = BuiltinApply.TryApply(plan, catalog, "1", expanded);
+            Assert.False(edited.Ok);
+            Assert.Null(edited.Plan);
+            Assert.Equal(2, plan.Items.Count);
+            Assert.Equal(1, plan.Index);
+        }
+    }
+
+    [Fact]
     public void NoCatalog_CannotApply()
     {
         var expanded = RecipeExpand.Expand(ArrowChain(), "MelvorBase:ArrowShaft", 25);
@@ -299,5 +470,212 @@ public class RecipePlanTests
         var noted = BuiltinPicker.View(withFeather, "MelvorBase:Fletching", "MelvorBase:ArrowShaft", "25", true);
         Assert.True(noted.NoteVisible);
         Assert.Contains("自备 羽毛", noted.Note);
+    }
+
+    [Fact]
+    public void StopText_UsesTheChineseProductName_OrTheSourceName_OrTheId()
+    {
+        var ore = Unfixed("MelvorBase:IronOre", "MelvorBase:Mining", "铁矿石", "MelvorBase:IronOre");
+        ore.ProductName = "铁矿石";
+        var english = Unfixed("MelvorBase:IronOre", "MelvorBase:Mining", "", "MelvorBase:IronOre");
+        english.Name = "";
+        english.ProductName = "";
+        english.SourceName = "Iron Ore";
+        var stop = new StopSpec { Kind = StopKind.Quantity, ItemOrCurrencyId = "MelvorBase:IronOre", Amount = 1 };
+        Assert.Equal("数量 铁矿石 1", BuiltinPicker.StopText(new[] { ore }, stop));
+        Assert.DoesNotContain("MelvorBase:IronOre", BuiltinPicker.StopText(new[] { ore }, stop));
+        Assert.Equal("数量 Iron Ore 1", BuiltinPicker.StopText(new[] { english }, stop));
+        Assert.Equal(stop.Summary(), BuiltinPicker.StopText(Array.Empty<RecipeDef>(), stop));
+    }
+
+    [Fact]
+    public void IronArrows_NoteListsFeathersOnly()
+    {
+        var book = new List<RecipeDef>
+        {
+            Recipe("MelvorBase:NormalTree", "MelvorBase:Woodcutting", "普通树", "MelvorBase:NormalLog", 1),
+            Recipe("MelvorBase:ArrowShaft", "MelvorBase:Fletching", "箭杆", "MelvorBase:ArrowShaft", 20, ("MelvorBase:NormalLog", "普通原木", 1)),
+            Recipe("MelvorBase:HeadlessArrows", "MelvorBase:Fletching", "无头箭", "MelvorBase:HeadlessArrows", 10,
+                ("MelvorBase:ArrowShaft", "箭杆", 10), ("MelvorBase:Feathers", "羽毛", 1)),
+            Unfixed("MelvorBase:IronOre", "MelvorBase:Mining", "铁矿", "MelvorBase:IronOre"),
+            Recipe("MelvorBase:IronBar", "MelvorBase:Smithing", "铁条", "MelvorBase:IronBar", 1, ("MelvorBase:IronOre", "铁矿", 1)),
+            Recipe("MelvorBase:IronArrowtips", "MelvorBase:Smithing", "铁制箭头", "MelvorBase:IronArrowtips", 10, ("MelvorBase:IronBar", "铁条", 1)),
+            Recipe("MelvorBase:IronArrows", "MelvorBase:Fletching", "铁制箭矢", "MelvorBase:IronArrows", 4,
+                ("MelvorBase:IronArrowtips", "铁制箭头", 4), ("MelvorBase:HeadlessArrows", "无头箭", 4)),
+        };
+        var view = BuiltinPicker.View(book, "MelvorBase:Fletching", "MelvorBase:IronArrows", "5", true);
+        Assert.Equal("自备 羽毛 1", view.Note);
+        Assert.DoesNotContain("铁矿", view.Note);
+    }
+
+    [Fact]
+    public void BuiltinTree_KeepsArrowShaft_DropsTheTree_AndKeepsTheFishingSpot()
+    {
+        var catalog = new List<CatalogNode>
+        {
+            new()
+            {
+                Id = "MelvorBase:Woodcutting",
+                Name = "伐木",
+                Children = { new CatalogNode { Id = "MelvorBase:NormalTree", Name = "普通树", Level = 1 } },
+            },
+            new()
+            {
+                Id = "MelvorBase:Fletching",
+                Name = "弓匠",
+                Children = { new CatalogNode { Id = "MelvorBase:ArrowShaft", Name = "箭杆", Level = 5 } },
+            },
+            new()
+            {
+                Id = "MelvorBase:Fishing",
+                Name = "钓鱼",
+                Children =
+                {
+                    new CatalogNode
+                    {
+                        Id = "shallow",
+                        Name = "浅滩",
+                        Level = 1,
+                        Children =
+                        {
+                            new CatalogNode { Id = "pond", Name = "浅水潭", Level = 1 },
+                            new CatalogNode { Id = "other", Name = "别处", Level = 2 },
+                        },
+                    },
+                    new CatalogNode
+                    {
+                        Id = "deep",
+                        Name = "深海",
+                        Level = 10,
+                        Children = { new CatalogNode { Id = "abyss", Name = "深渊", Level = 10 } },
+                    },
+                },
+            },
+        };
+        var tree = BuiltinTree.Filter(catalog, new[] { "MelvorBase:ArrowShaft", "pond" });
+        Assert.DoesNotContain(tree, node => node.Name == "伐木");
+        var fletching = tree.Single(node => node.Name == "弓匠");
+        Assert.Equal("箭杆", fletching.Children.Single().Name);
+        var fishing = tree.Single(node => node.Name == "钓鱼");
+        var spot = fishing.Children.Single();
+        Assert.Equal("浅滩", spot.Name);
+        Assert.Equal("浅水潭", spot.Children.Single().Name);
+    }
+
+    [Fact]
+    public void BuiltinTree_SortsByUnlockLevel_AndUsesTheLowestChildForASkill()
+    {
+        var catalog = new List<CatalogNode>
+        {
+            new()
+            {
+                Id = "late",
+                Name = "晚",
+                Children = { new CatalogNode { Id = "late-leaf", Name = "晚叶子", Level = 30 } },
+            },
+            new()
+            {
+                Id = "early",
+                Name = "早",
+                Children = { new CatalogNode { Id = "early-leaf", Name = "早叶子", Level = 5 } },
+            },
+            new()
+            {
+                Id = "none",
+                Name = "无",
+                Children = { new CatalogNode { Id = "none-leaf", Name = "无叶子" } },
+            },
+            new()
+            {
+                Id = "mixed",
+                Name = "混",
+                Level = 1,
+                Children =
+                {
+                    new CatalogNode { Id = "high", Name = "高", Level = 20 },
+                    new CatalogNode { Id = "low", Name = "低", Level = 5 },
+                    new CatalogNode { Id = "blank", Name = "空" },
+                },
+            },
+        };
+        var tree = BuiltinTree.Filter(catalog, new[] { "late-leaf", "early-leaf", "none-leaf", "high", "low", "blank" });
+        Assert.Equal(new[] { "混", "早", "晚", "无" }, tree.Select(node => node.Name).ToArray());
+        Assert.Equal(new[] { "低", "高", "空" }, tree.Single(node => node.Name == "混").Children.Select(node => node.Name).ToArray());
+    }
+
+    [Fact]
+    public void BuiltinTree_WithoutLevels_KeepsCatalogOrder()
+    {
+        var arrows = new CatalogNode
+        {
+            Id = "arrows",
+            Name = "箭矢",
+            Children =
+            {
+                new CatalogNode { Id = "dragon", Name = "龙箭" },
+                new CatalogNode { Id = "stone", Name = "石箭" },
+                new CatalogNode { Id = "iron", Name = "铁箭" },
+            },
+        };
+        var tree = BuiltinTree.Filter(new[] { arrows }, new[] { "dragon", "stone", "iron" });
+        Assert.Equal(new[] { "龙箭", "石箭", "铁箭" }, tree[0].Children.Select(node => node.Name).ToArray());
+    }
+
+    [Fact]
+    public void MiningRock_IsNotBlockedForMissingRecipeMaterials()
+    {
+        Assert.False(StartGate.MissingMaterials(false, gatheringTarget: true));
+        Assert.True(StartGate.MissingMaterials(false, gatheringTarget: false));
+        Assert.False(StartGate.MissingMaterials(true, gatheringTarget: false));
+        Assert.False(StartGate.MissingMaterials(null, gatheringTarget: false));
+    }
+
+    [Fact]
+    public void BuiltinAdd_TotalCount_QueuesUpstreamBeforeTheProduct()
+    {
+        var book = new List<RecipeDef>
+        {
+            Recipe("MelvorBase:NormalTree", "MelvorBase:Woodcutting", "普通树", "MelvorBase:NormalLog", 1),
+            Recipe("MelvorBase:ArrowShaft", "MelvorBase:Fletching", "箭杆", "MelvorBase:ArrowShaft", 20, ("MelvorBase:NormalLog", "普通原木", 1)),
+            Recipe("MelvorBase:HeadlessArrows", "MelvorBase:Fletching", "无头箭", "MelvorBase:HeadlessArrows", 10,
+                ("MelvorBase:ArrowShaft", "箭杆", 10), ("MelvorBase:Feathers", "羽毛", 1)),
+            Unfixed("MelvorBase:IronOre", "MelvorBase:Mining", "铁矿", "MelvorBase:IronOre"),
+            Recipe("MelvorBase:IronBar", "MelvorBase:Smithing", "铁条", "MelvorBase:IronBar", 1, ("MelvorBase:IronOre", "铁矿", 1)),
+            Recipe("MelvorBase:IronArrowtips", "MelvorBase:Smithing", "铁制箭头", "MelvorBase:IronArrowtips", 10, ("MelvorBase:IronBar", "铁条", 1)),
+            Recipe("MelvorBase:IronArrows", "MelvorBase:Fletching", "铁制箭矢", "MelvorBase:IronArrows", 4,
+                ("MelvorBase:IronArrowtips", "铁制箭头", 4), ("MelvorBase:HeadlessArrows", "无头箭", 4)),
+        };
+        var plan = new QueuePlan { Started = true, Index = 1, Items = { new PlanItem { ActionId = "keep" }, new PlanItem { ActionId = "stay" } } };
+        var catalog = book.Select(recipe => CatalogNode.Leaf(recipe.ActionId, recipe.Name)).ToList();
+        var edited = BuiltinApply.TryAddExpanded(plan, catalog, book, "MelvorBase:IronArrows", BuiltinStopChoice.TotalCount, "5", out var bring);
+        Assert.True(edited.Ok, edited.Error);
+        Assert.Equal(1, edited.Plan!.Index);
+        Assert.Equal("keep", edited.Plan.Items[0].ActionId);
+        var added = edited.Plan.Items.Skip(2).Select(item => item.ActionId).ToList();
+        Assert.Contains("MelvorBase:NormalTree", added);
+        Assert.Contains("MelvorBase:IronArrows", added);
+        Assert.True(added.IndexOf("MelvorBase:NormalTree") < added.IndexOf("MelvorBase:IronArrows"));
+        Assert.Equal(2, edited.Plan.Items.Last().Stop.Count);
+        Assert.Contains(bring, item => item.Name == "羽毛");
+        Assert.Equal(2, plan.Items.Count);
+    }
+
+    [Fact]
+    public void BuiltinStop_TotalCountIsCompletions_NotARoundedBatch()
+    {
+        var count = BuiltinStop.TryBuild(BuiltinStopChoice.TotalCount, "25", "MelvorBase:Fletching");
+        Assert.NotNull(count);
+        Assert.Equal(StopKind.CraftCount, count!.Kind);
+        Assert.Equal(25, count.Count);
+        var level = BuiltinStop.TryBuild(BuiltinStopChoice.TotalLevel, "40", "MelvorBase:Fletching");
+        Assert.Equal(StopKind.Level, level!.Kind);
+        Assert.Equal("MelvorBase:Fletching", level.SkillId);
+        Assert.Equal(40, level.Level);
+        Assert.Equal(StopKind.Forever, BuiltinStop.TryBuild(BuiltinStopChoice.Forever, "", null)!.Kind);
+        foreach (var text in new[] { "", "0", "-3", "1.5" })
+        {
+            Assert.Null(BuiltinStop.TryBuild(BuiltinStopChoice.TotalCount, text, "skill"));
+            Assert.Null(BuiltinStop.TryBuild(BuiltinStopChoice.TotalLevel, text, "skill"));
+        }
     }
 }

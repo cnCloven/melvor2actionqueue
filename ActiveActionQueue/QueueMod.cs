@@ -320,8 +320,11 @@ sealed class QueueSession
         }
 
         var progressStop = ConsumeProgressStop(game);
-        if (progressStop || LiveStop.LevelReached(game))
+        var quantityStop = game != null && LiveStop.QuantityReached(game);
+        if (progressStop || LiveStop.LevelReached(game) || quantityStop)
         {
+            if (quantityStop)
+                _log.Line("银行数量到了，停止当前动作");
             if (progressStop)
             {
                 _log.Line("进度到了，停止当前动作 " + (_progressSample?.Counter?.Detail ?? ""));
@@ -336,13 +339,23 @@ sealed class QueueSession
 
         if (outcome.Start && outcome.ActionId != null && outcome.Stop != null && game != null)
         {
+            var staleStatus = Path.Combine(_directory, "status.txt");
+            if (File.Exists(staleStatus))
+                File.Delete(staleStatus);
             _armingId = outcome.ActionId;
             var handOk = LiveStop.TryHand(game, outcome.ActionId, outcome.Stop, MarkMet, _log);
             if (!handOk)
                 _log.Line("设停止条件失败，仍切换动作");
             var carriedOver = outcome.Stop.Kind == StopKind.CraftCount;
-            if (!carriedOver && (LiveWorld.IsConditionAlreadyMet(game) || LiveStop.LevelReached(game)))
+            if (outcome.Stop.Kind == StopKind.Quantity && !handOk)
             {
+                _armingId = null;
+                _met = false;
+                _log.Line("银行数量读不到，没有开始 " + outcome.ActionId);
+            }
+            else if (!carriedOver && outcome.Stop.Kind != StopKind.Quantity && (LiveWorld.IsConditionAlreadyMet(game) || LiveStop.LevelReached(game)))
+            {
+                _armingId = null;
                 LiveWorld.ForceStopCurrent(game);
                 MarkMet(true);
                 MarkStopped();
@@ -970,6 +983,9 @@ static class LiveWorld
 
     internal static int? LevelOf(object recipe)
     {
+        var stated = StatedLevel(recipe);
+        if (stated != null)
+            return stated;
         var xp = ExperienceOf(recipe);
         if (xp == null)
             return null;
@@ -985,6 +1001,39 @@ static class LiveWorld
         {
             return null;
         }
+    }
+
+    static int? StatedLevel(object recipe)
+    {
+        foreach (var name in new[] { "LevelRequirement", "UnlockLevel" })
+        {
+            if (recipe.GetType().GetProperty(name)?.GetValue(recipe) is int level && level > 0)
+                return level;
+        }
+
+        try
+        {
+            var requirements = recipe.GetType().GetProperty("Requirements")?.GetValue(recipe);
+            var conditions = requirements?.GetType().GetProperty("Conditions")?.GetValue(requirements);
+            if (conditions is not System.Collections.IEnumerable seq || conditions is string)
+                return null;
+            foreach (var condition in seq)
+            {
+                if (condition == null || !condition.GetType().Name.Contains("Level", StringComparison.Ordinal))
+                    continue;
+                foreach (var name in new[] { "Level", "RequiredLevel", "UnlockLevel" })
+                {
+                    if (condition.GetType().GetProperty(name)?.GetValue(condition) is int level && level > 0)
+                        return level;
+                }
+            }
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+
+        return null;
     }
 
     internal static int? ExperienceOf(object recipe)
@@ -1017,6 +1066,8 @@ static class LiveStop
 {
     static string? _watchSkill;
     static int _watchLevel;
+    static string? _watchItem;
+    static long _watchAmount;
 
     public static void ArmLevelWatch(string skillId, int level)
     {
@@ -1027,6 +1078,7 @@ static class LiveStop
     public static void ClearLevelWatch()
     {
         _watchSkill = null;
+        _watchItem = null;
     }
 
     internal static bool LevelWatching => _watchSkill != null;
@@ -1039,9 +1091,83 @@ static class LiveStop
         return experience?.GetType().GetProperty("Level")?.GetValue(experience) is int level && level >= _watchLevel;
     }
 
+    public static bool QuantityReached(object? game)
+    {
+        if (_watchItem == null || game == null)
+            return false;
+        var owned = OwnedCount(game, _watchItem);
+        return owned != null && owned >= _watchAmount;
+    }
+
+    static void ArmQuantityWatch(string itemId, long baseline, long amount)
+    {
+        _watchItem = itemId;
+        _watchAmount = baseline > long.MaxValue - amount ? long.MaxValue : baseline + amount;
+    }
+
+    static long? OwnedCount(object game, string itemId)
+    {
+        if (!TryData(game, "GamesByMalcs.Melvor2.Data.Items.Item", itemId, out var item) || item == null)
+            return null;
+        foreach (var entity in EnumerateEntities(game))
+        {
+            if (entity == null)
+                continue;
+            if (entity.GetType().GetProperty("Id")?.GetValue(entity) as string != "MelvorBase:Bank")
+                continue;
+            if (entity.GetType().GetProperty("Components")?.GetValue(entity) is not System.Collections.IDictionary components)
+                return null;
+            foreach (var value in components.Values)
+            {
+                if (value == null || !ImplementsInterface(value, "IInventory"))
+                    continue;
+                foreach (var method in value.GetType().GetMethods(BindingFlags.Instance | BindingFlags.Public))
+                {
+                    if (method.Name != "GetQuantity")
+                        continue;
+                    var parameters = method.GetParameters();
+                    if (parameters.Length != 1 || !parameters[0].ParameterType.IsInstanceOfType(item))
+                        continue;
+                    try
+                    {
+                        return method.Invoke(value, new[] { item }) switch
+                        {
+                            int n => n,
+                            long n => n,
+                            _ => null,
+                        };
+                    }
+                    catch (Exception)
+                    {
+                        return null;
+                    }
+                }
+            }
+        }
+
+        return null;
+    }
+
     public static bool TryHand(object game, string actionId, StopSpec stop, Action<bool> onMet, ModLog log)
     {
         ClearLevelWatch();
+        if (stop.Kind == StopKind.Quantity)
+        {
+            if (string.IsNullOrEmpty(stop.ItemOrCurrencyId) || stop.Amount is not long amount || amount <= 0)
+            {
+                log.Line("TryHand 数量没填完整");
+                return false;
+            }
+
+            var owned = OwnedCount(game, stop.ItemOrCurrencyId);
+            log.Line("TryHand 银行 " + stop.ItemOrCurrencyId + " 有 " + (owned?.ToString() ?? "?") + " 再要 " + amount);
+            if (owned == null)
+                return false;
+            ArmQuantityWatch(stop.ItemOrCurrencyId, owned.Value, amount);
+            log.Line("TryHand 银行采到 " + (owned.Value > long.MaxValue - amount ? long.MaxValue : owned.Value + amount) + " 再停");
+            return true;
+        }
+
         if (stop.Kind == StopKind.Forever)
         {
             log.Line("TryHand 无限，不设停止条件");
@@ -1054,7 +1180,8 @@ static class LiveStop
         log.Line("TryHand option=" + (option?.GetType().FullName ?? "null"));
         if (option == null)
         {
-            if (stop.Kind == StopKind.CraftCount && stop.Count is int cuts && TryArmCutTree(game, actionId, cuts, onMet, log))
+            if (stop.Kind == StopKind.CraftCount && stop.Count is int cuts
+                && (TryArmCutTree(game, actionId, cuts, onMet, log) || TryArmMineRock(game, actionId, cuts, onMet, log)))
                 return true;
             return false;
         }
@@ -1188,6 +1315,64 @@ static class LiveStop
         return false;
     }
 
+    static bool TryArmMineRock(object game, string actionId, int count, Action<bool> onMet, ModLog log)
+    {
+        if (count <= 0)
+            return false;
+        foreach (var entity in EnumerateEntities(game))
+        {
+            if (entity == null)
+                continue;
+            var component = FindActionComponent(entity, actionId);
+            if (component == null || !component.GetType().Name.Contains("Mining", StringComparison.Ordinal))
+                continue;
+            var recipe = FindRecipe(component, actionId) ?? FindGatheringTarget(component, "Rocks", actionId);
+            var category = recipe?.GetType().GetProperty("Category")?.GetValue(recipe);
+            if (recipe == null || category == null)
+            {
+                log.Line("TryHand 采矿配方对不上 " + actionId);
+                return false;
+            }
+            var goalType = component.GetType().Assembly.GetType("GamesByMalcs.Melvor2.Entities.Mining.Goals.MineRockGoal");
+            var ctor = goalType?.GetConstructors().FirstOrDefault(c => c.GetParameters().Length == 6);
+            if (ctor == null)
+            {
+                log.Line("TryHand 采矿次数对不上，失败");
+                return false;
+            }
+            object goal;
+            try
+            {
+                goal = ctor.Invoke(new object?[] { category, recipe, component, "", (double)count, null });
+            }
+            catch (Exception ex)
+            {
+                log.Line("TryHand 采矿次数 " + ex.GetType().Name + " " + (ex.InnerException?.Message ?? ex.Message));
+                return false;
+            }
+            var active = goal.GetType().GetMethod("CreateActive")?.Invoke(goal, null);
+            if (active == null)
+            {
+                log.Line("TryHand 采矿次数没有激活，失败");
+                return false;
+            }
+            try
+            {
+                active.GetType().GetMethod("SetActive")?.Invoke(active, null);
+            }
+            catch (Exception ex)
+            {
+                log.Line("TryHand 采矿次数激活 " + ex.GetType().Name + " " + (ex.InnerException?.Message ?? ex.Message));
+                return false;
+            }
+            WatchComplete(active, onMet, component, log);
+            log.Line("TryHand 采矿次数 " + count + " " + actionId);
+            return true;
+        }
+
+        return false;
+    }
+
     static void WatchComplete(object goal, Action<bool> onMet, object host, ModLog log)
     {
         var ev = goal.GetType().GetEvent("IsCompleteChanged");
@@ -1309,7 +1494,7 @@ static class LiveStop
                 log.Line("TS activeRecipes=null");
             }
             log.Line("TS selectArg=" + (selectArg?.GetType().Name ?? "null"));
-            if (canMake == false)
+            if (StartGate.MissingMaterials(canMake, HasGatheringTarget(component, actionId)))
             {
                 LastStartMissingMaterials = true;
                 log.Line("材料不够，不能做 " + actionId);
@@ -2361,4 +2546,10 @@ static class LiveStop
         LiveWorld.CollectLeaves(entity, 0, leaves, seen);
         return leaves.Any(entry => entry.Id == actionId);
     }
+}
+
+public static class StartGate
+{
+    public static bool MissingMaterials(bool? canMake, bool gatheringTarget)
+        => canMake == false && !gatheringTarget;
 }

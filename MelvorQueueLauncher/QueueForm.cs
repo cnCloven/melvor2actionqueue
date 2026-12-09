@@ -46,23 +46,14 @@ internal sealed class QueueForm : UserControl
     private readonly RadioButton _exhaustRadio = new() { Text = "耗尽" };
     private readonly RadioButton _foreverRadio = new() { Text = "无限" };
     private readonly Button _add = new() { Text = "添加" };
-    private readonly ComboBox _builtinSkill = new() { DropDownStyle = ComboBoxStyle.DropDownList };
-    private readonly ComboBox _builtinRecipe = new() { DropDownStyle = ComboBoxStyle.DropDownList };
-    private readonly TextBox _builtinCount = new();
-    private readonly Label _builtinTitle = new() { Text = "内置配方", AutoSize = false, TextAlign = ContentAlignment.MiddleLeft };
-    private readonly TextBox _builtinNote = new()
-    {
-        Name = "BuiltinNote",
-        Multiline = true,
-        ReadOnly = true,
-        ScrollBars = ScrollBars.Vertical,
-        Height = 64,
-        WordWrap = true,
-    };
-    private readonly Button _applyBuiltin = new() { Text = "套用" };
+    private readonly CheckBox _builtinToggle = new() { Text = "内置配方", AutoSize = true };
+    private readonly RadioButton _totalRadio = new() { Text = "总数量" };
+    private readonly TextBox _totalInput = new();
+    private readonly RadioButton _gradeRadio = new() { Text = "总等级" };
+    private readonly TextBox _gradeInput = new();
+    private readonly RadioButton _openRadio = new() { Text = "无限" };
     private readonly List<RecipeDef> _book;
-    private IReadOnlyList<RecipeDef> _builtinSkills = Array.Empty<RecipeDef>();
-    private IReadOnlyList<RecipeDef> _builtinRecipes = Array.Empty<RecipeDef>();
+    private bool _builtinMode;
     private readonly Button _start = new() { Text = "开始", AutoSize = true };
     private readonly Button _clear = new() { Text = "清除队列", AutoSize = true };
     private readonly Button _saveBlueprint = new() { Text = "保存蓝图", AutoSize = true, Enabled = false };
@@ -78,6 +69,7 @@ internal sealed class QueueForm : UserControl
     private readonly TableLayoutPanel _endBox;
     private readonly TableLayoutPanel _infiniteGroup;
     private readonly TableLayoutPanel _materialGroup;
+    private readonly TableLayoutPanel _builtinGroup;
     private readonly System.Windows.Forms.Timer _refresh = new() { Interval = 1000 };
     [Browsable(false)]
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
@@ -100,6 +92,7 @@ internal sealed class QueueForm : UserControl
     private bool _suppressEvents;
     private bool _placing;
     private bool? _skillIsInfinite;
+    private string? _stopShown;
     private List<int> _deleteSelection = new();
 
     [Browsable(false)]
@@ -166,6 +159,8 @@ internal sealed class QueueForm : UserControl
 
         _infiniteGroup = BuildOptionColumn((_levelRadio, _levelInput), (_countRadio, _countInput), (_foreverRadio, null));
         _materialGroup = BuildOptionColumn((_consumeRadio, _consumeInput), (_reachRadio, _reachInput), (_exhaustRadio, null));
+        _builtinGroup = BuildOptionColumn((_totalRadio, _totalInput), (_gradeRadio, _gradeInput), (_openRadio, null));
+        _builtinGroup.Visible = false;
 
         _endBox = new TableLayoutPanel { Dock = DockStyle.Top, ColumnCount = 1, RowCount = 3, AutoSize = true };
         _endBox.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
@@ -175,8 +170,10 @@ internal sealed class QueueForm : UserControl
         _endBox.Controls.Add(endLabel, 0, 0);
         _infiniteGroup.Dock = DockStyle.Fill;
         _materialGroup.Dock = DockStyle.Fill;
+        _builtinGroup.Dock = DockStyle.Fill;
         _endBox.Controls.Add(_infiniteGroup, 0, 1);
         _endBox.Controls.Add(_materialGroup, 0, 1);
+        _endBox.Controls.Add(_builtinGroup, 0, 1);
         _add.Dock = DockStyle.Fill;
         _add.Margin = new Padding(0);
         _endBox.Controls.Add(_add, 0, 2);
@@ -211,11 +208,13 @@ internal sealed class QueueForm : UserControl
         topBar.Controls.Add(leftBar, 0, 0);
         topBar.Controls.Add(_loadBlueprint, 1, 0);
 
-        var builtin = BuildBuiltinPanel();
+        var modeBar = new Panel { Dock = DockStyle.Top, Height = RowHeight + 6, Padding = new Padding(0, 0, 0, 4) };
+        _builtinToggle.Dock = DockStyle.Left;
+        modeBar.Controls.Add(_builtinToggle);
         var rail = new Panel { Dock = DockStyle.Right, Width = RailWidth, BackColor = Ink };
-        rail.Controls.Add(builtin);
         rail.Controls.Add(_endBox);
         rail.Controls.Add(_editor);
+        rail.Controls.Add(modeBar);
         PaintChrome(topBar, leftBar, rail, endLabel);
 
         Controls.Add(_grid);
@@ -229,29 +228,21 @@ internal sealed class QueueForm : UserControl
             _levels[i].SelectedIndexChanged += (_, _) => OnLevelChanged(level);
         }
 
-        foreach (var radio in new[] { _levelRadio, _countRadio, _foreverRadio, _consumeRadio, _reachRadio, _exhaustRadio })
+        foreach (var radio in new[] { _levelRadio, _countRadio, _foreverRadio, _consumeRadio, _reachRadio, _exhaustRadio, _totalRadio, _gradeRadio, _openRadio })
             radio.CheckedChanged += (_, _) =>
             {
                 UpdateInputs();
                 ApplyEnabled();
             };
 
-        foreach (var input in new[] { _levelInput, _countInput, _consumeInput, _reachInput })
+        foreach (var input in new[] { _levelInput, _countInput, _consumeInput, _reachInput, _totalInput, _gradeInput })
             input.TextChanged += (_, _) => ApplyEnabled();
 
-        FillBuiltinSkills();
-        _builtinSkill.SelectedIndexChanged += (_, _) =>
+        _builtinToggle.CheckedChanged += (_, _) =>
         {
             if (!_suppressEvents)
-                OnBuiltinSkill();
+                SetBuiltinMode(_builtinToggle.Checked);
         };
-        _builtinRecipe.SelectedIndexChanged += (_, _) =>
-        {
-            if (!_suppressEvents)
-                ShowBuiltin();
-        };
-        _builtinCount.TextChanged += (_, _) => ShowBuiltin();
-        _applyBuiltin.Click += (_, _) => ApplyBuiltinRecipe();
         _add.Click += (_, _) => AddSelected();
         _start.Click += (_, _) => StartQueue();
         _clear.Click += (_, _) => ClearQueue();
@@ -321,10 +312,10 @@ internal sealed class QueueForm : UserControl
         endLabel.BackColor = Ink;
         _infiniteGroup.BackColor = Ink;
         _materialGroup.BackColor = Ink;
-        _builtinNote.BackColor = Paper;
-        _builtinNote.ForeColor = InkText;
-        _builtinNote.BorderStyle = BorderStyle.FixedSingle;
-        foreach (var button in new[] { _start, _clear, _saveBlueprint, _loadBlueprint, _add, _applyBuiltin })
+        _builtinGroup.BackColor = Ink;
+        _builtinToggle.BackColor = Ink;
+        _builtinToggle.ForeColor = InkText;
+        foreach (var button in new[] { _start, _clear, _saveBlueprint, _loadBlueprint, _add })
         {
             button.FlatStyle = FlatStyle.Flat;
             button.BackColor = Paper;
@@ -333,6 +324,41 @@ internal sealed class QueueForm : UserControl
             button.FlatAppearance.BorderColor = Line;
             button.Font = UiFont;
         }
+
+    }
+
+    private void SetBuiltinMode(bool on)
+    {
+        if (_builtinMode == on)
+            return;
+        _builtinMode = on;
+        _suppressEvents = true;
+        try
+        {
+            UncheckAllRadios();
+            _skillIsInfinite = null;
+            _stopShown = null;
+            FillSkillList();
+        }
+        finally
+        {
+            _suppressEvents = false;
+        }
+
+        ApplyCascade();
+    }
+
+    private void FillSkillList()
+    {
+        for (var i = 0; i < MaxLevels; i++)
+            ClearItems(_levels[i]);
+        if (_catalog == null)
+            return;
+        var skills = _builtinMode
+            ? BuiltinTree.Filter(_catalog, _book.Select(recipe => recipe.ActionId))
+            : CatalogSort.ByLevel(_catalog).ToList();
+        foreach (var skill in skills)
+            AddItem(_levels[0], skill);
     }
 
     protected override void OnParentChanged(EventArgs e)
@@ -404,16 +430,34 @@ internal sealed class QueueForm : UserControl
         {
             if (_endBox.Visible)
                 _endBox.Visible = false;
-            if (_skillIsInfinite != null)
+            if (_skillIsInfinite != null || _stopShown != null)
                 UncheckAllRadios();
             _skillIsInfinite = null;
+            _stopShown = null;
+        }
+        else if (_builtinMode)
+        {
+            if (!_endBox.Visible)
+                _endBox.Visible = true;
+            _infiniteGroup.Visible = false;
+            _materialGroup.Visible = false;
+            _builtinGroup.Visible = true;
+            if (_stopShown != "builtin")
+            {
+                _stopShown = "builtin";
+                _skillIsInfinite = null;
+                UncheckAllRadios();
+                _totalRadio.Checked = true;
+            }
         }
         else
         {
             if (!_endBox.Visible)
                 _endBox.Visible = true;
+            _builtinGroup.Visible = false;
             _infiniteGroup.Visible = infiniteNow;
             _materialGroup.Visible = !infiniteNow;
+            _stopShown = infiniteNow ? "infinite" : "material";
             if (_skillIsInfinite != infiniteNow)
             {
                 _skillIsInfinite = infiniteNow;
@@ -431,7 +475,7 @@ internal sealed class QueueForm : UserControl
 
     private void UncheckAllRadios()
     {
-        foreach (var radio in new[] { _levelRadio, _countRadio, _foreverRadio, _consumeRadio, _reachRadio, _exhaustRadio })
+        foreach (var radio in new[] { _levelRadio, _countRadio, _foreverRadio, _consumeRadio, _reachRadio, _exhaustRadio, _totalRadio, _gradeRadio, _openRadio })
             radio.Checked = false;
     }
 
@@ -453,6 +497,8 @@ internal sealed class QueueForm : UserControl
             SetInputEnabled(_reachInput, _reachRadio.Checked);
         else
             SetInputEnabled(_reachInput, false);
+        SetInputEnabled(_totalInput, _builtinMode && _totalRadio.Checked);
+        SetInputEnabled(_gradeInput, _builtinMode && _gradeRadio.Checked);
     }
 
     private static void SetInputEnabled(TextBox input, bool enabled) => input.Enabled = enabled;
@@ -501,8 +547,7 @@ internal sealed class QueueForm : UserControl
                 ClearItems(_levels[i]);
             if (_catalog != null)
             {
-                foreach (var skill in CatalogSort.ByLevel(_catalog))
-                    AddItem(_levels[0], skill);
+                FillSkillList();
                 RestoreSelection(selectedIds);
             }
         }
@@ -645,7 +690,7 @@ internal sealed class QueueForm : UserControl
             var mark = StatusMark(plan, i);
             var item = plan.Items[i];
             var path = CatalogPath.Find(_catalog, item.ActionId) ?? item.ActionId;
-            var rowIndex = _grid.Rows.Add((i + 1).ToString(), path, item.Stop.Summary(), mark);
+            var rowIndex = _grid.Rows.Add((i + 1).ToString(), path, BuiltinPicker.StopText(_book, item.Stop), mark);
             var row = _grid.Rows[rowIndex];
             row.Cells[DeleteColumn].Value = "✕";
             var back = mark switch
@@ -826,7 +871,6 @@ internal sealed class QueueForm : UserControl
         var state = QueueUiState.Create(_location, _catalog != null, SelectedLeaf() != null && EndConditionFilled(), false, loaderReady);
         _add.Enabled = state.AddEnabled;
         _loadBlueprint.Enabled = _catalog != null && loaderReady;
-        ShowBuiltin();
         if (!string.IsNullOrEmpty(state.Reason))
             SetDetail(state.Reason);
         else if (_detail is "找不到 Melvor2.exe" or "找到多份 Melvor2.exe" or "游戏还没报出动作" or LoaderInstall.MissingReason)
@@ -855,6 +899,8 @@ internal sealed class QueueForm : UserControl
 
     private bool EndConditionFilled()
     {
+        if (_builtinMode)
+            return BuiltinChoice() is BuiltinStopChoice choice && BuiltinStop.TryBuild(choice, BuiltinNumber(), SelectedNode(0)?.Id) != null;
         if (_skillIsInfinite == true)
         {
             if (_levelRadio.Checked)
@@ -895,142 +941,36 @@ internal sealed class QueueForm : UserControl
         }
     }
 
-    private Control BuildBuiltinPanel()
-    {
-        var panel = new TableLayoutPanel
-        {
-            Dock = DockStyle.Bottom,
-            Height = 168,
-            ColumnCount = 2,
-            RowCount = 5,
-            BackColor = Ink,
-        };
-        panel.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 70));
-        panel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        panel.RowStyles.Add(new RowStyle(SizeType.Absolute, 24));
-        panel.RowStyles.Add(new RowStyle(SizeType.Absolute, 28));
-        panel.RowStyles.Add(new RowStyle(SizeType.Absolute, 28));
-        panel.RowStyles.Add(new RowStyle(SizeType.Absolute, 28));
-        panel.RowStyles.Add(new RowStyle(SizeType.Absolute, 56));
-        _builtinTitle.Dock = DockStyle.Fill;
-        _builtinTitle.ForeColor = InkText;
-        _builtinTitle.BackColor = Ink;
-        panel.Controls.Add(_builtinTitle, 0, 0);
-        panel.SetColumnSpan(_builtinTitle, 2);
-        AddBuiltinLabel(panel, 1, "技能", _builtinSkill);
-        AddBuiltinLabel(panel, 2, "配方", _builtinRecipe);
-        var countRow = new Panel { Dock = DockStyle.Fill, Margin = new Padding(0) };
-        _applyBuiltin.Dock = DockStyle.Right;
-        _applyBuiltin.Width = 72;
-        _builtinCount.Dock = DockStyle.Fill;
-        countRow.Controls.Add(_builtinCount);
-        countRow.Controls.Add(_applyBuiltin);
-        AddBuiltinLabel(panel, 3, "个数", countRow);
-        _builtinNote.Dock = DockStyle.Fill;
-        _builtinNote.Height = 56;
-        panel.Controls.Add(_builtinNote, 0, 4);
-        panel.SetColumnSpan(_builtinNote, 2);
-        return panel;
-    }
-
-    private static void AddBuiltinLabel(TableLayoutPanel panel, int row, string text, Control editor)
-    {
-        var label = new Label
-        {
-            Text = text,
-            Dock = DockStyle.Fill,
-            TextAlign = ContentAlignment.MiddleLeft,
-            ForeColor = Color.FromArgb(230, 232, 238),
-            BackColor = Color.FromArgb(22, 24, 29),
-        };
-        editor.Dock = DockStyle.Fill;
-        panel.Controls.Add(label, 0, row);
-        panel.Controls.Add(editor, 1, row);
-    }
-
-    private void FillBuiltinSkills()
-    {
-        _suppressEvents = true;
-        _builtinSkills = BuiltinPicker.Skills(_book);
-        _builtinSkill.Items.Clear();
-        foreach (var skill in _builtinSkills)
-            _builtinSkill.Items.Add(skill.ShownSkill);
-        _builtinRecipes = Array.Empty<RecipeDef>();
-        _builtinRecipe.Items.Clear();
-        _suppressEvents = false;
-        ShowBuiltin();
-    }
-
-    private void OnBuiltinSkill()
-    {
-        _suppressEvents = true;
-        var skill = SelectedBuiltinSkill();
-        _builtinRecipes = skill == null ? Array.Empty<RecipeDef>() : BuiltinPicker.RecipesIn(_book, skill.SkillId);
-        _builtinRecipe.Items.Clear();
-        foreach (var recipe in _builtinRecipes)
-            _builtinRecipe.Items.Add(recipe.ShownName);
-        _suppressEvents = false;
-        ShowBuiltin();
-    }
-
-    private RecipeDef? SelectedBuiltinSkill()
-        => _builtinSkill.SelectedIndex >= 0 && _builtinSkill.SelectedIndex < _builtinSkills.Count
-            ? _builtinSkills[_builtinSkill.SelectedIndex]
-            : null;
-
-    private RecipeDef? SelectedBuiltinRecipe()
-        => _builtinRecipe.SelectedIndex >= 0 && _builtinRecipe.SelectedIndex < _builtinRecipes.Count
-            ? _builtinRecipes[_builtinRecipe.SelectedIndex]
-            : null;
-
-    private void ShowBuiltin()
-    {
-        var gameDir = _location.ExePath == null ? null : Path.GetDirectoryName(_location.ExePath);
-        var ready = gameDir != null && LoaderInstall.IsReady(gameDir) && _catalog != null;
-        var view = BuiltinPicker.View(_book, SelectedBuiltinSkill()?.SkillId, SelectedBuiltinRecipe()?.Id, _builtinCount.Text, ready);
-        _builtinCount.Enabled = view.CountEnabled;
-        _applyBuiltin.Enabled = view.ApplyEnabled;
-        _builtinNote.Text = view.Note;
-        _builtinNote.Visible = view.NoteVisible;
-        _builtinTitle.Text = string.IsNullOrEmpty(view.ProductLabel) ? "内置配方" : "内置配方 · " + view.ProductLabel;
-    }
-
-    private void ApplyBuiltinRecipe()
-    {
-        var plan = ReadPlan();
-        var recipe = SelectedBuiltinRecipe();
-        if (plan == null || recipe == null || _location.ModDirectory == null)
-            return;
-        if (!RecipeCounts.TryParse(_builtinCount.Text, out var count))
-        {
-            SetDetail("个数不合法");
-            return;
-        }
-        var expanded = RecipeExpand.Expand(_book, recipe.Id, count);
-        var edited = BuiltinApply.TryApply(plan, _catalog, _builtinCount.Text, expanded);
-        if (!edited.Ok || edited.Plan == null)
-        {
-            SetDetail(edited.Error ?? "不能套用");
-            return;
-        }
-        PlanStore.Write(Path.Combine(_location.ModDirectory, "plans.json"), edited.Plan);
-        Reload(true);
-    }
-
     private void AddSelected()
     {
         var plan = ReadPlan();
         var leaf = SelectedLeaf();
         if (plan == null || _catalog == null || leaf == null || _location.ModDirectory == null)
             return;
-        var stop = BuildStop();
-        if (stop == null)
+        EditResult edited;
+        if (_builtinMode)
         {
-            SetDetail("停止条件没填完整");
-            return;
-        }
+            if (BuiltinChoice() is not BuiltinStopChoice choice)
+            {
+                SetDetail("停止条件没填完整");
+                return;
+            }
 
-        var edited = PlanEditor.TryAdd(plan, _catalog, leaf.Id, stop);
+            edited = BuiltinApply.TryAddExpanded(plan, _catalog, _book, leaf.Id, choice, BuiltinNumber(), out var bring);
+            if (edited.Ok)
+                SetDetail(bring.Count == 0 ? "" : string.Join("，", bring.Select(item => "自备 " + item.Name + " " + item.Quantity)));
+        }
+        else
+        {
+            var stop = BuildStop();
+            if (stop == null)
+            {
+                SetDetail("停止条件没填完整");
+                return;
+            }
+
+            edited = PlanEditor.TryAdd(plan, _catalog, leaf.Id, stop);
+        }
         if (!edited.Ok || edited.Plan == null)
         {
             SetDetail(edited.Error ?? "不能添加");
@@ -1173,9 +1113,24 @@ internal sealed class QueueForm : UserControl
         Reload(true);
     }
 
+    private BuiltinStopChoice? BuiltinChoice()
+    {
+        if (_openRadio.Checked)
+            return BuiltinStopChoice.Forever;
+        if (_gradeRadio.Checked)
+            return BuiltinStopChoice.TotalLevel;
+        if (_totalRadio.Checked)
+            return BuiltinStopChoice.TotalCount;
+        return null;
+    }
+
+    private string BuiltinNumber() => _gradeRadio.Checked ? _gradeInput.Text : _totalInput.Text;
+
     private StopSpec? BuildStop()
     {
         var skillId = SelectedNode(0)?.Id ?? "";
+        if (_builtinMode)
+            return BuiltinChoice() is BuiltinStopChoice choice ? BuiltinStop.TryBuild(choice, BuiltinNumber(), skillId) : null;
         if (_skillIsInfinite == true)
         {
             if (_levelRadio.Checked)
