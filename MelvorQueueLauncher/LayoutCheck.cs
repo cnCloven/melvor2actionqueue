@@ -53,7 +53,7 @@ internal static class LayoutCheck
             Application.DoEvents();
             var heightBefore = form.ClientSize.Height;
 
-            var skill = All(form).OfType<ComboBox>().First();
+            var skill = All(form).OfType<ComboBox>().First(box => box.Name == "ManualSkill");
             for (var i = 0; i < skill.Items.Count; i++)
             {
                 if (skill.Items[i]?.ToString()?.Contains("伐木", StringComparison.Ordinal) == true)
@@ -154,6 +154,15 @@ internal static class LayoutCheck
                 return Fail("添加不在表格右侧 " + addBounds + " grid " + gridBounds);
             if (!client.Contains(foreverBounds))
                 return Fail("无限超出窗口 " + foreverBounds + " client " + client);
+            var note = All(form).First(control => control.Name == "BuiltinNote");
+            var noteHeight = note.Height;
+            note.Text = new string('材', 400);
+            Application.DoEvents();
+            if (note.Height != noteHeight || form.ClientSize.Height != heightBefore)
+                return Fail("说明把窗口撑高");
+            var applyBuiltin = All(form).First(control => control.Text == "套用");
+            if (!client.Contains(ScreenBounds(applyBuiltin)))
+                return Fail("套用超出窗口");
             if (form.ClientSize.Height != heightBefore)
                 return Fail("展开子级后窗口变高");
             var hiddenLevel = All(form).FirstOrDefault(control => control.Text == "子级2");

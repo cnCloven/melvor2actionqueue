@@ -157,6 +157,8 @@ public sealed class StopMemberTests
         Assert.True(hand.TryHand(new StopSpec { Kind = StopKind.Quantity, ItemOrCurrencyId = "a", Amount = 1 }));
         Assert.True(hand.TryHand(new StopSpec { Kind = StopKind.Level, SkillId = "s", Level = 2 }));
         Assert.True(hand.TryHand(new StopSpec { Kind = StopKind.CraftCount, Count = 3 }));
+        Assert.True(LiveStop.StopWasSet(null, new object()));
+        Assert.False(LiveStop.StopWasSet(null, null));
         Assert.True(hand.TryHand(new StopSpec { Kind = StopKind.BankFull }));
         Assert.True(hand.TryHand(new StopSpec { Kind = StopKind.Exhaust }));
         Assert.Equal(new[]

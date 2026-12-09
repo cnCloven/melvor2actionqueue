@@ -26,7 +26,55 @@ public sealed class ActionCounter
 {
     public long Count { get; private set; }
 
+    public string? Detail { get; private set; }
+
     public void Bump() => Count++;
+
+    public void BumpFrom(object? args)
+    {
+        Count++;
+        Note(args);
+    }
+
+    public void Note(object? args)
+    {
+        var note = Describe(args);
+        if (Detail == null)
+            Detail = note;
+        try
+        {
+            File.AppendAllText(Path.Combine(AppContext.BaseDirectory, "yield.txt"), DateTime.Now.ToString("HH:mm:ss.fff ") + note + Environment.NewLine);
+        }
+        catch (Exception)
+        {
+        }
+    }
+
+    static string Describe(object? args)
+    {
+        if (args == null)
+            return "null";
+        object? qty = null;
+        object? itemId = null;
+        object? productQty = null;
+        try
+        {
+            qty = args.GetType().GetProperty("Quantity")?.GetValue(args);
+            var tree = args.GetType().GetProperty("Tree")?.GetValue(args);
+            var recipe = tree?.GetType().GetProperty("Recipe")?.GetValue(tree);
+            var product = recipe?.GetType().GetProperty("Product")?.GetValue(recipe);
+            var item = product?.GetType().GetProperty("Item")?.GetValue(product);
+            itemId = item?.GetType().GetProperty("Id")?.GetValue(item);
+            productQty = product?.GetType().GetProperty("Quantity")?.GetValue(product);
+        }
+        catch (Exception)
+        {
+        }
+        return args.GetType().Name
+            + " qty=" + (qty?.ToString() ?? "-")
+            + " item=" + (itemId?.ToString() ?? "-")
+            + " productQty=" + (productQty?.ToString() ?? "-");
+    }
 }
 
 public static class ProgressMath
@@ -298,6 +346,8 @@ public static class LiveProgress
             var attached = 0;
             foreach (var ev in Events(component.GetType()))
             {
+                if (ev.Name == "PrimaryProductCreated")
+                    SubscribeNote(ev, component, counter);
                 if (!CompletionEvents.Contains(ev.Name))
                     continue;
                 if (SubscribeBump(ev, component, counter))
@@ -310,7 +360,13 @@ public static class LiveProgress
         return null;
     }
 
+    static bool SubscribeNote(System.Reflection.EventInfo ev, object target, ActionCounter counter)
+        => Subscribe(ev, target, counter, nameof(ActionCounter.Note));
+
     static bool SubscribeBump(System.Reflection.EventInfo ev, object target, ActionCounter counter)
+        => Subscribe(ev, target, counter, nameof(ActionCounter.BumpFrom));
+
+    static bool Subscribe(System.Reflection.EventInfo ev, object target, ActionCounter counter, string methodName)
     {
         var invoke = ev.EventHandlerType?.GetMethod("Invoke");
         var parameters = invoke?.GetParameters();
@@ -318,8 +374,11 @@ public static class LiveProgress
             return false;
         var sender = System.Linq.Expressions.Expression.Parameter(parameters[0].ParameterType, "sender");
         var args = System.Linq.Expressions.Expression.Parameter(parameters[1].ParameterType, "args");
-        var bump = typeof(ActionCounter).GetMethod(nameof(ActionCounter.Bump))!;
-        var call = System.Linq.Expressions.Expression.Call(System.Linq.Expressions.Expression.Constant(counter), bump);
+        var bump = typeof(ActionCounter).GetMethod(methodName)!;
+        var call = System.Linq.Expressions.Expression.Call(
+            System.Linq.Expressions.Expression.Constant(counter),
+            bump,
+            System.Linq.Expressions.Expression.Convert(args, typeof(object)));
         ev.AddEventHandler(target, System.Linq.Expressions.Expression.Lambda(ev.EventHandlerType, call, sender, args).Compile());
         return true;
     }

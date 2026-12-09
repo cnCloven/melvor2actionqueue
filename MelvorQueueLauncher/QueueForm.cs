@@ -46,6 +46,23 @@ internal sealed class QueueForm : UserControl
     private readonly RadioButton _exhaustRadio = new() { Text = "耗尽" };
     private readonly RadioButton _foreverRadio = new() { Text = "无限" };
     private readonly Button _add = new() { Text = "添加" };
+    private readonly ComboBox _builtinSkill = new() { DropDownStyle = ComboBoxStyle.DropDownList };
+    private readonly ComboBox _builtinRecipe = new() { DropDownStyle = ComboBoxStyle.DropDownList };
+    private readonly TextBox _builtinCount = new();
+    private readonly Label _builtinTitle = new() { Text = "内置配方", AutoSize = false, TextAlign = ContentAlignment.MiddleLeft };
+    private readonly TextBox _builtinNote = new()
+    {
+        Name = "BuiltinNote",
+        Multiline = true,
+        ReadOnly = true,
+        ScrollBars = ScrollBars.Vertical,
+        Height = 64,
+        WordWrap = true,
+    };
+    private readonly Button _applyBuiltin = new() { Text = "套用" };
+    private readonly List<RecipeDef> _book;
+    private IReadOnlyList<RecipeDef> _builtinSkills = Array.Empty<RecipeDef>();
+    private IReadOnlyList<RecipeDef> _builtinRecipes = Array.Empty<RecipeDef>();
     private readonly Button _start = new() { Text = "开始", AutoSize = true };
     private readonly Button _clear = new() { Text = "清除队列", AutoSize = true };
     private readonly Button _saveBlueprint = new() { Text = "保存蓝图", AutoSize = true, Enabled = false };
@@ -100,6 +117,7 @@ internal sealed class QueueForm : UserControl
     internal QueueForm(GameLocation location)
     {
         _location = location;
+        _book = LoadBook();
         Font = UiFont;
         BackColor = Ink;
         ForeColor = InkText;
@@ -140,7 +158,7 @@ internal sealed class QueueForm : UserControl
         for (var i = 0; i < MaxLevels; i++)
         {
             _levelLabels[i] = new Label { TextAlign = ContentAlignment.MiddleLeft };
-            _levels[i] = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList };
+            _levels[i] = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Name = i == 0 ? "ManualSkill" : "" };
             AddRow(_editor, i, i == 0 ? "技能" : "子级" + i, _levelLabels[i], _levels[i]);
         }
 
@@ -193,7 +211,9 @@ internal sealed class QueueForm : UserControl
         topBar.Controls.Add(leftBar, 0, 0);
         topBar.Controls.Add(_loadBlueprint, 1, 0);
 
+        var builtin = BuildBuiltinPanel();
         var rail = new Panel { Dock = DockStyle.Right, Width = RailWidth, BackColor = Ink };
+        rail.Controls.Add(builtin);
         rail.Controls.Add(_endBox);
         rail.Controls.Add(_editor);
         PaintChrome(topBar, leftBar, rail, endLabel);
@@ -219,6 +239,19 @@ internal sealed class QueueForm : UserControl
         foreach (var input in new[] { _levelInput, _countInput, _consumeInput, _reachInput })
             input.TextChanged += (_, _) => ApplyEnabled();
 
+        FillBuiltinSkills();
+        _builtinSkill.SelectedIndexChanged += (_, _) =>
+        {
+            if (!_suppressEvents)
+                OnBuiltinSkill();
+        };
+        _builtinRecipe.SelectedIndexChanged += (_, _) =>
+        {
+            if (!_suppressEvents)
+                ShowBuiltin();
+        };
+        _builtinCount.TextChanged += (_, _) => ShowBuiltin();
+        _applyBuiltin.Click += (_, _) => ApplyBuiltinRecipe();
         _add.Click += (_, _) => AddSelected();
         _start.Click += (_, _) => StartQueue();
         _clear.Click += (_, _) => ClearQueue();
@@ -288,7 +321,10 @@ internal sealed class QueueForm : UserControl
         endLabel.BackColor = Ink;
         _infiniteGroup.BackColor = Ink;
         _materialGroup.BackColor = Ink;
-        foreach (var button in new[] { _start, _clear, _saveBlueprint, _loadBlueprint, _add })
+        _builtinNote.BackColor = Paper;
+        _builtinNote.ForeColor = InkText;
+        _builtinNote.BorderStyle = BorderStyle.FixedSingle;
+        foreach (var button in new[] { _start, _clear, _saveBlueprint, _loadBlueprint, _add, _applyBuiltin })
         {
             button.FlatStyle = FlatStyle.Flat;
             button.BackColor = Paper;
@@ -790,6 +826,7 @@ internal sealed class QueueForm : UserControl
         var state = QueueUiState.Create(_location, _catalog != null, SelectedLeaf() != null && EndConditionFilled(), false, loaderReady);
         _add.Enabled = state.AddEnabled;
         _loadBlueprint.Enabled = _catalog != null && loaderReady;
+        ShowBuiltin();
         if (!string.IsNullOrEmpty(state.Reason))
             SetDetail(state.Reason);
         else if (_detail is "找不到 Melvor2.exe" or "找到多份 Melvor2.exe" or "游戏还没报出动作" or LoaderInstall.MissingReason)
@@ -841,6 +878,143 @@ internal sealed class QueueForm : UserControl
         }
 
         return false;
+    }
+
+    private static List<RecipeDef> LoadBook()
+    {
+        var path = Path.Combine(AppContext.BaseDirectory, "RecipeBook.json");
+        if (!File.Exists(path))
+            return new List<RecipeDef>();
+        try
+        {
+            return RecipeBook.Read(path).Recipes;
+        }
+        catch (Exception)
+        {
+            return new List<RecipeDef>();
+        }
+    }
+
+    private Control BuildBuiltinPanel()
+    {
+        var panel = new TableLayoutPanel
+        {
+            Dock = DockStyle.Bottom,
+            Height = 168,
+            ColumnCount = 2,
+            RowCount = 5,
+            BackColor = Ink,
+        };
+        panel.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 70));
+        panel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        panel.RowStyles.Add(new RowStyle(SizeType.Absolute, 24));
+        panel.RowStyles.Add(new RowStyle(SizeType.Absolute, 28));
+        panel.RowStyles.Add(new RowStyle(SizeType.Absolute, 28));
+        panel.RowStyles.Add(new RowStyle(SizeType.Absolute, 28));
+        panel.RowStyles.Add(new RowStyle(SizeType.Absolute, 56));
+        _builtinTitle.Dock = DockStyle.Fill;
+        _builtinTitle.ForeColor = InkText;
+        _builtinTitle.BackColor = Ink;
+        panel.Controls.Add(_builtinTitle, 0, 0);
+        panel.SetColumnSpan(_builtinTitle, 2);
+        AddBuiltinLabel(panel, 1, "技能", _builtinSkill);
+        AddBuiltinLabel(panel, 2, "配方", _builtinRecipe);
+        var countRow = new Panel { Dock = DockStyle.Fill, Margin = new Padding(0) };
+        _applyBuiltin.Dock = DockStyle.Right;
+        _applyBuiltin.Width = 72;
+        _builtinCount.Dock = DockStyle.Fill;
+        countRow.Controls.Add(_builtinCount);
+        countRow.Controls.Add(_applyBuiltin);
+        AddBuiltinLabel(panel, 3, "个数", countRow);
+        _builtinNote.Dock = DockStyle.Fill;
+        _builtinNote.Height = 56;
+        panel.Controls.Add(_builtinNote, 0, 4);
+        panel.SetColumnSpan(_builtinNote, 2);
+        return panel;
+    }
+
+    private static void AddBuiltinLabel(TableLayoutPanel panel, int row, string text, Control editor)
+    {
+        var label = new Label
+        {
+            Text = text,
+            Dock = DockStyle.Fill,
+            TextAlign = ContentAlignment.MiddleLeft,
+            ForeColor = Color.FromArgb(230, 232, 238),
+            BackColor = Color.FromArgb(22, 24, 29),
+        };
+        editor.Dock = DockStyle.Fill;
+        panel.Controls.Add(label, 0, row);
+        panel.Controls.Add(editor, 1, row);
+    }
+
+    private void FillBuiltinSkills()
+    {
+        _suppressEvents = true;
+        _builtinSkills = BuiltinPicker.Skills(_book);
+        _builtinSkill.Items.Clear();
+        foreach (var skill in _builtinSkills)
+            _builtinSkill.Items.Add(skill.ShownSkill);
+        _builtinRecipes = Array.Empty<RecipeDef>();
+        _builtinRecipe.Items.Clear();
+        _suppressEvents = false;
+        ShowBuiltin();
+    }
+
+    private void OnBuiltinSkill()
+    {
+        _suppressEvents = true;
+        var skill = SelectedBuiltinSkill();
+        _builtinRecipes = skill == null ? Array.Empty<RecipeDef>() : BuiltinPicker.RecipesIn(_book, skill.SkillId);
+        _builtinRecipe.Items.Clear();
+        foreach (var recipe in _builtinRecipes)
+            _builtinRecipe.Items.Add(recipe.ShownName);
+        _suppressEvents = false;
+        ShowBuiltin();
+    }
+
+    private RecipeDef? SelectedBuiltinSkill()
+        => _builtinSkill.SelectedIndex >= 0 && _builtinSkill.SelectedIndex < _builtinSkills.Count
+            ? _builtinSkills[_builtinSkill.SelectedIndex]
+            : null;
+
+    private RecipeDef? SelectedBuiltinRecipe()
+        => _builtinRecipe.SelectedIndex >= 0 && _builtinRecipe.SelectedIndex < _builtinRecipes.Count
+            ? _builtinRecipes[_builtinRecipe.SelectedIndex]
+            : null;
+
+    private void ShowBuiltin()
+    {
+        var gameDir = _location.ExePath == null ? null : Path.GetDirectoryName(_location.ExePath);
+        var ready = gameDir != null && LoaderInstall.IsReady(gameDir) && _catalog != null;
+        var view = BuiltinPicker.View(_book, SelectedBuiltinSkill()?.SkillId, SelectedBuiltinRecipe()?.Id, _builtinCount.Text, ready);
+        _builtinCount.Enabled = view.CountEnabled;
+        _applyBuiltin.Enabled = view.ApplyEnabled;
+        _builtinNote.Text = view.Note;
+        _builtinNote.Visible = view.NoteVisible;
+        _builtinTitle.Text = string.IsNullOrEmpty(view.ProductLabel) ? "内置配方" : "内置配方 · " + view.ProductLabel;
+    }
+
+    private void ApplyBuiltinRecipe()
+    {
+        var plan = ReadPlan();
+        var recipe = SelectedBuiltinRecipe();
+        if (plan == null || recipe == null || _location.ModDirectory == null)
+            return;
+        if (!RecipeCounts.TryParse(_builtinCount.Text, out var count))
+        {
+            SetDetail("个数不合法");
+            return;
+        }
+        var expanded = RecipeExpand.Expand(_book, recipe.Id, count);
+        var edited = BuiltinApply.TryApply(plan, _catalog, _builtinCount.Text, expanded);
+        if (!edited.Ok || edited.Plan == null)
+        {
+            SetDetail(edited.Error ?? "不能套用");
+            return;
+        }
+        PlanStore.Write(Path.Combine(_location.ModDirectory, "plans.json"), edited.Plan);
+        Reload(true);
     }
 
     private void AddSelected()

@@ -21,6 +21,9 @@
     <Compile Include="..\SteamLibraries.cs" Link="SteamLibraries.cs" />
   </ItemGroup>
   <ItemGroup>
+    <Content Include="RecipeBook.json" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+  <ItemGroup>
     <EmbeddedResource Include="..\ActiveActionQueue\bin\Release\net10.0\ActiveActionQueue.dll" LogicalName="ActiveActionQueue.dll" />
     <EmbeddedResource Include="..\ActiveActionQueue\bin\Release\net10.0\ActiveActionQueue.pdb" LogicalName="ActiveActionQueue.pdb" />
     <EmbeddedResource Include="..\ActiveActionQueue\bin\Release\net10.0\ActiveActionQueue.deps.json" LogicalName="ActiveActionQueue.deps.json" />

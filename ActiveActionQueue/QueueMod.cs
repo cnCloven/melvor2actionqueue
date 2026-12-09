@@ -323,7 +323,11 @@ sealed class QueueSession
         if (progressStop || LiveStop.LevelReached(game))
         {
             if (progressStop)
-                _log.Line("进度到了，停止当前动作");
+            {
+                _log.Line("进度到了，停止当前动作 " + (_progressSample?.Counter?.Detail ?? ""));
+                if (game != null && plan.Index >= 0 && plan.Index < plan.Items.Count)
+                    LiveStop.LogProducts(game, plan.Items[plan.Index].ActionId, "停止后", _log);
+            }
             _met = true;
             LiveWorld.ForceStopCurrent(game);
             MarkStopped();
@@ -438,7 +442,9 @@ sealed class QueueSession
         _progressGameOwns = handOk && !LiveStop.LevelWatching;
         _progressKind = stop.Kind;
         _progressSample = LiveProgress.Capture(game, actionId, stop);
-        _log.Line("进度 " + stop.Kind + " owns=" + _progressGameOwns + " base=" + (_progressSample.CountBaseline?.ToString() ?? _progressSample.StockBaseline?.ToString() ?? "-") + " event=" + (_progressSample.Counter == null ? "none" : "on"));
+        _log.Line("进度 " + stop.Kind + " owns=" + _progressGameOwns + " base=" + (_progressSample.CountBaseline?.ToString() ?? _progressSample.StockBaseline?.ToString() ?? "-") + " event=" + (_progressSample.Counter == null ? "none" : "on") + " " + (_progressSample.Counter?.Detail ?? ""));
+        if (stop.Kind == StopKind.CraftCount)
+            LiveStop.LogProducts(game, actionId, "开始前", _log);
         PublishProgress(LiveProgress.Measure(_progressKind, _progressSample));
     }
 
@@ -1047,7 +1053,11 @@ static class LiveStop
         var option = MakeStopOption(game, actionId, stop, log);
         log.Line("TryHand option=" + (option?.GetType().FullName ?? "null"));
         if (option == null)
+        {
+            if (stop.Kind == StopKind.CraftCount && stop.Count is int cuts && TryArmCutTree(game, actionId, cuts, onMet, log))
+                return true;
             return false;
+        }
         var component = FindUntil(game, actionId, log);
         log.Line("TryHand until=" + (component?.GetType().FullName ?? "null"));
         var method = component?.GetType().GetMethod("SetStopFromOption", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
@@ -1066,6 +1076,7 @@ static class LiveStop
         }
 
         ClearLevelWatch();
+        RememberSelectedStop(component, option, log);
 
         try
         {
@@ -1077,7 +1088,13 @@ static class LiveStop
             return false;
         }
         var cond = component.GetType().GetProperty("StopCondition")?.GetValue(component);
-        log.Line("TryHand stopCondition=" + (cond?.GetType().FullName ?? "null"));
+        var goal = component.GetType().GetProperty("StopGoal")?.GetValue(component);
+        log.Line("TryHand stopCondition=" + (cond?.GetType().FullName ?? "null") + " stopGoal=" + (goal?.GetType().FullName ?? "null"));
+        if (!StopWasSet(cond, goal))
+        {
+            log.Line("TryHand 停止条件是空的，失败");
+            return false;
+        }
         if (cond != null)
         {
             var isMet = cond.GetType().GetProperty("IsMet")?.GetValue(cond);
@@ -1086,23 +1103,137 @@ static class LiveStop
             log.Line("TryHand condLevel=" + (level?.ToString() ?? "null"));
             if (isMet is true)
             {
-                var action = component.GetType().GetProperty("Action")?.GetValue(component);
-                var tryStop = action?.GetType().GetMethod("TryStop", BindingFlags.Public | BindingFlags.Instance);
-                if (tryStop != null && tryStop.GetParameters().Length == 1)
-                {
-                    tryStop.Invoke(action, new object?[] { true });
-                    log.Line("TryHand stoppedAlreadyMet");
-                }
+                StopHost(component, log);
+                log.Line("TryHand stoppedAlreadyMet");
             }
+            WatchMet(component, onMet);
         }
-        if (cond == null)
+        if (goal != null)
+            WatchComplete(goal, onMet, component, log);
+        return true;
+    }
+
+    internal static bool StopWasSet(object? condition, object? goal) => condition != null || goal != null;
+
+    static void RememberSelectedStop(object component, object option, ModLog log)
+    {
+        var selected = component.GetType().GetProperty("SelectedStopOption", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+        if (selected?.CanWrite != true)
+            return;
+        try
         {
-            log.Line("TryHand 停止条件是空的，失败");
+            selected.SetValue(component, option);
+            log.Line("TryHand selectedStopOption=set");
+        }
+        catch (Exception ex)
+        {
+            log.Line("TryHand selectedStopOption " + ex.GetType().Name);
+        }
+    }
+
+    static bool TryArmCutTree(object game, string actionId, int count, Action<bool> onMet, ModLog log)
+    {
+        if (count <= 0)
             return false;
+        foreach (var entity in EnumerateEntities(game))
+        {
+            if (entity == null)
+                continue;
+            var component = FindActionComponent(entity, actionId);
+            if (component == null || !component.GetType().Name.Contains("Woodcutting", StringComparison.Ordinal))
+                continue;
+            var recipe = FindRecipe(component, actionId);
+            if (recipe == null)
+            {
+                log.Line("TryHand 伐木配方对不上 " + actionId);
+                return false;
+            }
+            var goalType = component.GetType().Assembly.GetType("GamesByMalcs.Melvor2.Entities.Woodcutting.Goals.CutTreeGoal");
+            var ctor = goalType?.GetConstructors().FirstOrDefault(c => c.GetParameters().Length == 5);
+            if (ctor == null)
+            {
+                log.Line("TryHand 伐木次数对不上，失败");
+                return false;
+            }
+            object goal;
+            try
+            {
+                goal = ctor.Invoke(new object?[] { recipe, component, "", (double)count, null });
+            }
+            catch (Exception ex)
+            {
+                log.Line("TryHand 伐木次数 " + ex.GetType().Name + " " + (ex.InnerException?.Message ?? ex.Message));
+                return false;
+            }
+            var active = goal.GetType().GetMethod("CreateActive")?.Invoke(goal, null);
+            if (active == null)
+            {
+                log.Line("TryHand 伐木次数没有激活，失败");
+                return false;
+            }
+            try
+            {
+                active.GetType().GetMethod("SetActive")?.Invoke(active, null);
+            }
+            catch (Exception ex)
+            {
+                log.Line("TryHand 伐木次数激活 " + ex.GetType().Name + " " + (ex.InnerException?.Message ?? ex.Message));
+                return false;
+            }
+            WatchComplete(active, onMet, component, log);
+            log.Line("TryHand 伐木次数 " + count + " " + actionId);
+            return true;
         }
 
-        WatchMet(component, onMet);
-        return true;
+        return false;
+    }
+
+    static void WatchComplete(object goal, Action<bool> onMet, object host, ModLog log)
+    {
+        var ev = goal.GetType().GetEvent("IsCompleteChanged");
+        if (ev?.EventHandlerType == null)
+        {
+            log.Line("TryHand 目标完成事件对不上");
+            return;
+        }
+        SubscribeBool(ev, goal, met =>
+        {
+            if (!met)
+                return;
+            onMet(true);
+            StopHost(host, log);
+            log.Line("TryHand 制作次数到了");
+        }, "NewValue");
+        if (goal.GetType().GetProperty("IsComplete")?.GetValue(goal) is true)
+        {
+            onMet(true);
+            StopHost(host, log);
+            log.Line("TryHand 制作次数已经到了");
+        }
+    }
+
+    static void StopHost(object host, ModLog log)
+    {
+        var flags = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
+        var action = host.GetType().GetProperty("Action", flags)?.GetValue(host) ?? host;
+        var tryStop = action.GetType().GetMethod("TryStop", flags, null, new[] { typeof(bool) }, null)
+            ?? action.GetType().GetMethod("TryStop", flags, null, Type.EmptyTypes, null);
+        if (tryStop == null)
+        {
+            log.Line("TryHand 停不了当前动作");
+            return;
+        }
+        try
+        {
+            if (tryStop.GetParameters().Length == 1)
+                tryStop.Invoke(action, new object?[] { true });
+            else
+                tryStop.Invoke(action, null);
+        }
+        catch (Exception ex)
+        {
+            log.Line("TryHand 停止 " + ex.GetType().Name + " " + (ex.InnerException?.Message ?? ex.Message));
+        }
     }
 
     internal static bool LastStartMissingMaterials { get; private set; }
@@ -2110,6 +2241,76 @@ static class LiveStop
         }
 
         return false;
+    }
+
+    internal static void LogProducts(object game, string actionId, string when, ModLog log)
+    {
+        var wallet = FindInventoryWallet(game);
+        foreach (var id in ProductIds(game, actionId))
+        {
+            if (wallet == null || !TryData(game, "GamesByMalcs.Melvor2.Data.Items.Item", id, out var item) || item == null)
+            {
+                log.Line(when + " " + id + "=?");
+                continue;
+            }
+            long? qty = null;
+            foreach (var method in wallet.GetType().GetMethods(BindingFlags.Public | BindingFlags.Instance))
+            {
+                if (method.Name != "GetQuantity")
+                    continue;
+                var parameters = method.GetParameters();
+                if (parameters.Length != 1 || !parameters[0].ParameterType.IsInstanceOfType(item))
+                    continue;
+                try
+                {
+                    qty = method.Invoke(wallet, new[] { item }) switch
+                    {
+                        byte n => n,
+                        short n => n,
+                        int n => n,
+                        long n => n,
+                        _ => null,
+                    };
+                }
+                catch (Exception)
+                {
+                    qty = null;
+                }
+                break;
+            }
+            log.Line(when + " " + id + "=" + (qty?.ToString() ?? "?"));
+        }
+    }
+
+    static IEnumerable<string> ProductIds(object game, string actionId)
+    {
+        foreach (var entity in EnumerateEntities(game))
+        {
+            if (entity == null)
+                continue;
+            var component = FindActionComponent(entity, actionId);
+            if (component == null)
+                continue;
+            var recipe = FindRecipe(component, actionId);
+            if (recipe == null)
+                yield break;
+            var single = recipe.GetType().GetProperty("Product")?.GetValue(recipe);
+            var singleItem = single?.GetType().GetProperty("Item")?.GetValue(single);
+            var singleId = singleItem?.GetType().GetProperty("Id")?.GetValue(singleItem) as string;
+            if (!string.IsNullOrEmpty(singleId))
+                yield return singleId;
+            if (recipe.GetType().GetProperty("Products")?.GetValue(recipe) is System.Collections.IEnumerable products && products is not string)
+            {
+                foreach (var entry in products)
+                {
+                    var item = entry?.GetType().GetProperty("Item")?.GetValue(entry);
+                    var id = item?.GetType().GetProperty("Id")?.GetValue(item) as string;
+                    if (!string.IsNullOrEmpty(id))
+                        yield return id;
+                }
+            }
+            yield break;
+        }
     }
 
     static bool TryData(object game, string typeName, string id, out object? value)
