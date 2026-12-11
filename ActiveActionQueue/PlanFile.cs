@@ -6,6 +6,8 @@ namespace ActiveActionQueue;
 public sealed class PlanItem
 {
     public string ActionId { get; set; } = "";
+    public string? LoadoutId { get; set; }
+    public string? AreaId { get; set; }
     public StopSpec Stop { get; set; } = new();
 }
 
@@ -24,6 +26,8 @@ public sealed class QueuePlan
             copy.Items.Add(new PlanItem
             {
                 ActionId = item.ActionId,
+                LoadoutId = item.LoadoutId,
+                AreaId = item.AreaId,
                 Stop = new StopSpec
                 {
                     Kind = item.Stop.Kind,
@@ -178,7 +182,7 @@ public sealed record EditResult(bool Ok, string? Error, QueuePlan? Plan)
 
 public static class PlanEditor
 {
-    public static EditResult TryAdd(QueuePlan disk, IReadOnlyList<CatalogNode>? catalog, string actionId, StopSpec stop)
+    public static EditResult TryAdd(QueuePlan disk, IReadOnlyList<CatalogNode>? catalog, string actionId, StopSpec stop, string? loadoutId = null, string? areaId = null)
     {
         if (catalog == null)
             return EditResult.Fail("游戏还没报出动作");
@@ -187,7 +191,7 @@ public static class PlanEditor
         if (!KnownKind(stop.Kind))
             return EditResult.Fail("停止条件不认识");
         var next = disk.Copy();
-        next.Items.Add(new PlanItem { ActionId = actionId, Stop = stop });
+        next.Items.Add(new PlanItem { ActionId = actionId, LoadoutId = loadoutId, AreaId = areaId, Stop = stop });
         return EditResult.Done(next);
     }
 
@@ -282,6 +286,8 @@ public static class PlanEditor
 public sealed class BlueprintItem
 {
     public string ActionId { get; set; } = "";
+    public string? LoadoutId { get; set; }
+    public string? AreaId { get; set; }
     public StopSpec? Stop { get; set; }
 }
 
@@ -336,6 +342,8 @@ public static class BlueprintEditor
             blueprint.Items.Add(new BlueprintItem
             {
                 ActionId = item.ActionId,
+                LoadoutId = item.LoadoutId,
+                AreaId = item.AreaId,
                 Stop = CopyStop(item.Stop),
             });
         }
@@ -370,6 +378,8 @@ public static class BlueprintEditor
             next.Items.Add(new PlanItem
             {
                 ActionId = item.ActionId,
+                LoadoutId = item.LoadoutId,
+                AreaId = item.AreaId,
                 Stop = CopyStop(item.Stop!),
             });
         }

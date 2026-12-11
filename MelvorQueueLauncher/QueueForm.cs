@@ -5,11 +5,8 @@ using ActiveActionQueue;
 
 internal sealed class QueueForm : UserControl
 {
-    private const int MaxLevels = 4;
-    private const int RowHeight = 24;
+    private const int MaxLevels = 5;
     private const int RailWidth = 300;
-    private const int BottomBar = 22;
-    private const int TopBar = 40;
     private const int DeleteColumn = 4;
     private const string BlueprintFilter = "任务蓝图 (*.json)|*.json";
     private static readonly Color Ink = Color.FromArgb(22, 24, 29);
@@ -44,6 +41,7 @@ internal sealed class QueueForm : UserControl
     private readonly RadioButton _reachRadio = new() { Text = "到达等级" };
     private readonly TextBox _reachInput = new();
     private readonly RadioButton _exhaustRadio = new() { Text = "耗尽" };
+    private readonly RadioButton _combatRadio = new() { Text = "耗尽" };
     private readonly RadioButton _foreverRadio = new() { Text = "无限" };
     private readonly Button _add = new() { Text = "添加" };
     private readonly CheckBox _builtinToggle = new() { Text = "内置配方", AutoSize = true };
@@ -60,7 +58,7 @@ internal sealed class QueueForm : UserControl
     private readonly Button _loadBlueprint = new() { Text = "载入蓝图", AutoSize = true };
     private readonly Label _dot = new() { Text = "●", AutoSize = false, Width = 22, Dock = DockStyle.Left, TextAlign = ContentAlignment.MiddleCenter };
     private readonly Label _statusLine = new() { AutoSize = false, Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft };
-    private readonly Panel _bottom = new() { Height = BottomBar, Dock = DockStyle.Bottom };
+    private readonly Panel _bottom = new() { Height = 22, Dock = DockStyle.Bottom };
     private readonly Panel _meter = new() { Height = 3, Visible = false };
     private readonly Label _meterText = new() { AutoSize = false, Height = 16, Visible = false, TextAlign = ContentAlignment.MiddleRight };
     private string _launcherStatus = "";
@@ -70,6 +68,7 @@ internal sealed class QueueForm : UserControl
     private readonly TableLayoutPanel _infiniteGroup;
     private readonly TableLayoutPanel _materialGroup;
     private readonly TableLayoutPanel _builtinGroup;
+    private readonly TableLayoutPanel _combatGroup;
     private readonly System.Windows.Forms.Timer _refresh = new() { Interval = 1000 };
     [Browsable(false)]
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
@@ -161,19 +160,23 @@ internal sealed class QueueForm : UserControl
         _materialGroup = BuildOptionColumn((_consumeRadio, _consumeInput), (_reachRadio, _reachInput), (_exhaustRadio, null));
         _builtinGroup = BuildOptionColumn((_totalRadio, _totalInput), (_gradeRadio, _gradeInput), (_openRadio, null));
         _builtinGroup.Visible = false;
+        _combatGroup = BuildOptionColumn((_combatRadio, null));
+        _combatGroup.Visible = false;
 
         _endBox = new TableLayoutPanel { Dock = DockStyle.Top, ColumnCount = 1, RowCount = 3, AutoSize = true };
         _endBox.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        _endBox.RowStyles.Add(new RowStyle(SizeType.Absolute, RowHeight));
-        _endBox.RowStyles.Add(new RowStyle(SizeType.Absolute, RowHeight * 3));
-        _endBox.RowStyles.Add(new RowStyle(SizeType.Absolute, RowHeight));
+        _endBox.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        _endBox.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        _endBox.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         _endBox.Controls.Add(endLabel, 0, 0);
         _infiniteGroup.Dock = DockStyle.Fill;
         _materialGroup.Dock = DockStyle.Fill;
         _builtinGroup.Dock = DockStyle.Fill;
+        _combatGroup.Dock = DockStyle.Fill;
         _endBox.Controls.Add(_infiniteGroup, 0, 1);
         _endBox.Controls.Add(_materialGroup, 0, 1);
         _endBox.Controls.Add(_builtinGroup, 0, 1);
+        _endBox.Controls.Add(_combatGroup, 0, 1);
         _add.Dock = DockStyle.Fill;
         _add.Margin = new Padding(0);
         _endBox.Controls.Add(_add, 0, 2);
@@ -181,17 +184,20 @@ internal sealed class QueueForm : UserControl
         var topBar = new TableLayoutPanel
         {
             Dock = DockStyle.Top,
-            Height = TopBar,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
             ColumnCount = 2,
             RowCount = 1,
             Padding = new Padding(6, 6, 6, 0),
         };
         topBar.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         topBar.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-        topBar.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        topBar.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         var leftBar = new FlowLayoutPanel
         {
             Dock = DockStyle.Fill,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
             FlowDirection = FlowDirection.LeftToRight,
             WrapContents = false,
             Margin = new Padding(0),
@@ -208,10 +214,19 @@ internal sealed class QueueForm : UserControl
         topBar.Controls.Add(leftBar, 0, 0);
         topBar.Controls.Add(_loadBlueprint, 1, 0);
 
-        var modeBar = new Panel { Dock = DockStyle.Top, Height = RowHeight + 6, Padding = new Padding(0, 0, 0, 4) };
-        _builtinToggle.Dock = DockStyle.Left;
+        var modeBar = new FlowLayoutPanel
+        {
+            Dock = DockStyle.Top,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            FlowDirection = FlowDirection.LeftToRight,
+            WrapContents = false,
+            Margin = new Padding(0),
+            Padding = new Padding(0, 0, 0, 4),
+        };
+        _builtinToggle.Margin = new Padding(0);
         modeBar.Controls.Add(_builtinToggle);
-        var rail = new Panel { Dock = DockStyle.Right, Width = RailWidth, BackColor = Ink };
+        var rail = new Panel { Dock = DockStyle.Right, Width = RailWidth, BackColor = Ink, AutoScroll = true };
         rail.Controls.Add(_endBox);
         rail.Controls.Add(_editor);
         rail.Controls.Add(modeBar);
@@ -228,7 +243,7 @@ internal sealed class QueueForm : UserControl
             _levels[i].SelectedIndexChanged += (_, _) => OnLevelChanged(level);
         }
 
-        foreach (var radio in new[] { _levelRadio, _countRadio, _foreverRadio, _consumeRadio, _reachRadio, _exhaustRadio, _totalRadio, _gradeRadio, _openRadio })
+        foreach (var radio in new[] { _levelRadio, _countRadio, _foreverRadio, _consumeRadio, _reachRadio, _exhaustRadio, _combatRadio, _totalRadio, _gradeRadio, _openRadio })
             radio.CheckedChanged += (_, _) =>
             {
                 UpdateInputs();
@@ -261,6 +276,62 @@ internal sealed class QueueForm : UserControl
         UpdateEndBox();
         Reload(true);
         ApplyStartEnabled();
+        _ready = true;
+        FitToFont();
+    }
+
+    private bool _ready;
+
+    protected override void OnHandleCreated(EventArgs e)
+    {
+        base.OnHandleCreated(e);
+        FitToFont();
+    }
+
+    protected override void OnDpiChangedAfterParent(EventArgs e)
+    {
+        base.OnDpiChangedAfterParent(e);
+        FitToFont();
+    }
+
+    protected override void OnFontChanged(EventArgs e)
+    {
+        base.OnFontChanged(e);
+        if (_ready)
+            FitToFont();
+    }
+
+    private void FitToFont()
+    {
+        if (!_ready)
+            return;
+        var line = Math.Max(_statusLine.Font.Height, _dot.Font.Height);
+        _bottom.Height = line + 8;
+        ApplyCascade();
+        FitOptionRows(_infiniteGroup);
+        FitOptionRows(_materialGroup);
+        FitOptionRows(_builtinGroup);
+        var endLabel = _endBox.GetControlFromPosition(0, 0);
+        _endBox.RowStyles[0] = new RowStyle(SizeType.Absolute, Math.Max(1, endLabel?.PreferredSize.Height ?? line));
+        var group = _builtinGroup.Visible ? _builtinGroup : _infiniteGroup.Visible ? _infiniteGroup : _materialGroup;
+        var options = 0;
+        for (var i = 0; i < group.RowStyles.Count; i++)
+            options += (int)Math.Ceiling(group.RowStyles[i].Height);
+        _endBox.RowStyles[1] = new RowStyle(SizeType.Absolute, Math.Max(1, options));
+        _endBox.RowStyles[2] = new RowStyle(SizeType.Absolute, Math.Max(1, _add.PreferredSize.Height + _add.Margin.Vertical));
+    }
+
+    private static void FitOptionRows(TableLayoutPanel column)
+    {
+        for (var i = 0; i < column.RowCount; i++)
+        {
+            var radio = column.GetControlFromPosition(0, i);
+            var input = column.GetControlFromPosition(1, i);
+            var height = radio == null ? 0 : radio.PreferredSize.Height + radio.Margin.Vertical;
+            if (input != null)
+                height = Math.Max(height, input.PreferredSize.Height + input.Margin.Vertical);
+            column.RowStyles[i] = new RowStyle(SizeType.Absolute, Math.Max(1, height));
+        }
     }
 
     private static Color SelectedTone(Color back) => Color.FromArgb(
@@ -313,6 +384,7 @@ internal sealed class QueueForm : UserControl
         _infiniteGroup.BackColor = Ink;
         _materialGroup.BackColor = Ink;
         _builtinGroup.BackColor = Ink;
+        _combatGroup.BackColor = Ink;
         _builtinToggle.BackColor = Ink;
         _builtinToggle.ForeColor = InkText;
         foreach (var button in new[] { _start, _clear, _saveBlueprint, _loadBlueprint, _add })
@@ -370,7 +442,7 @@ internal sealed class QueueForm : UserControl
 
     private static void AddRow(TableLayoutPanel table, int row, string labelText, Label label, Control editor)
     {
-        table.RowStyles.Add(new RowStyle(SizeType.Absolute, RowHeight));
+        table.RowStyles.Add(new RowStyle(SizeType.Absolute, 0));
         label.Text = labelText;
         label.Dock = DockStyle.Fill;
         label.ForeColor = InkText;
@@ -396,7 +468,7 @@ internal sealed class QueueForm : UserControl
         for (var i = 0; i < options.Length; i++)
         {
             var (radio, input) = options[i];
-            column.RowStyles.Add(new RowStyle(SizeType.Absolute, RowHeight));
+            column.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             radio.AutoSize = true;
             radio.Anchor = AnchorStyles.Left;
             radio.Margin = new Padding(0, 2, 4, 0);
@@ -441,6 +513,7 @@ internal sealed class QueueForm : UserControl
                 _endBox.Visible = true;
             _infiniteGroup.Visible = false;
             _materialGroup.Visible = false;
+            _combatGroup.Visible = false;
             _builtinGroup.Visible = true;
             if (_stopShown != "builtin")
             {
@@ -454,15 +527,20 @@ internal sealed class QueueForm : UserControl
         {
             if (!_endBox.Visible)
                 _endBox.Visible = true;
+            var combatNow = CombatEditor.ExhaustOnly(SelectedNode(0)?.Id);
             _builtinGroup.Visible = false;
-            _infiniteGroup.Visible = infiniteNow;
-            _materialGroup.Visible = !infiniteNow;
-            _stopShown = infiniteNow ? "infinite" : "material";
-            if (_skillIsInfinite != infiniteNow)
+            _combatGroup.Visible = combatNow;
+            _infiniteGroup.Visible = !combatNow && infiniteNow;
+            _materialGroup.Visible = !combatNow && !infiniteNow;
+            var shown = combatNow ? "combat" : infiniteNow ? "infinite" : "material";
+            if (_stopShown != shown)
             {
-                _skillIsInfinite = infiniteNow;
+                _stopShown = shown;
+                _skillIsInfinite = combatNow ? null : infiniteNow;
                 UncheckAllRadios();
-                if (infiniteNow)
+                if (combatNow)
+                    _combatRadio.Checked = true;
+                else if (infiniteNow)
                     _levelRadio.Checked = true;
                 else
                     _consumeRadio.Checked = true;
@@ -475,7 +553,7 @@ internal sealed class QueueForm : UserControl
 
     private void UncheckAllRadios()
     {
-        foreach (var radio in new[] { _levelRadio, _countRadio, _foreverRadio, _consumeRadio, _reachRadio, _exhaustRadio, _totalRadio, _gradeRadio, _openRadio })
+        foreach (var radio in new[] { _levelRadio, _countRadio, _foreverRadio, _consumeRadio, _reachRadio, _exhaustRadio, _combatRadio, _totalRadio, _gradeRadio, _openRadio })
             radio.Checked = false;
     }
 
@@ -660,13 +738,20 @@ internal sealed class QueueForm : UserControl
         var selections = new CatalogNode?[MaxLevels];
         for (var i = 0; i < MaxLevels; i++)
             selections[i] = OptionAt(_levels[i])?.Node;
+        var labels = CombatEditor.LevelLabels(selections[0]?.Id);
+        for (var i = 0; i < MaxLevels; i++)
+            _levelLabels[i].Text = labels[i];
         var state = CascadeState.Compute(_catalog, selections);
         for (var i = 0; i < MaxLevels; i++)
         {
             var visible = state.LevelVisible[i];
             _levelLabels[i].Visible = visible;
             _levels[i].Visible = visible;
-            _editor.RowStyles[i] = new RowStyle(SizeType.Absolute, visible ? RowHeight : 0);
+            // 跟字体走。写死 24 像素时，缩放一大，下一个下拉会被压成一条。
+            var rowHeight = Math.Max(_levels[i].PreferredHeight, _levelLabels[i].PreferredSize.Height);
+            _editor.RowStyles[i] = new RowStyle(SizeType.Absolute, visible ? rowHeight : 0);
+            if (visible)
+                _levels[i].Height = rowHeight;
 
             if (!visible && _levels[i].Items.Count > 0)
                 ClearItems(_levels[i]);
@@ -689,7 +774,7 @@ internal sealed class QueueForm : UserControl
         {
             var mark = StatusMark(plan, i);
             var item = plan.Items[i];
-            var path = CatalogPath.Find(_catalog, item.ActionId) ?? item.ActionId;
+            var path = CombatPath.Find(_catalog, item) ?? CatalogPath.Find(_catalog, item.ActionId) ?? item.ActionId;
             var rowIndex = _grid.Rows.Add((i + 1).ToString(), path, BuiltinPicker.StopText(_book, item.Stop), mark);
             var row = _grid.Rows[rowIndex];
             row.Cells[DeleteColumn].Value = "✕";
@@ -899,6 +984,8 @@ internal sealed class QueueForm : UserControl
 
     private bool EndConditionFilled()
     {
+        if (CombatEditor.ExhaustOnly(SelectedNode(0)?.Id))
+            return _combatRadio.Checked;
         if (_builtinMode)
             return BuiltinChoice() is BuiltinStopChoice choice && BuiltinStop.TryBuild(choice, BuiltinNumber(), SelectedNode(0)?.Id) != null;
         if (_skillIsInfinite == true)
@@ -969,7 +1056,14 @@ internal sealed class QueueForm : UserControl
                 return;
             }
 
-            edited = PlanEditor.TryAdd(plan, _catalog, leaf.Id, stop);
+            var combat = CombatEditor.ExhaustOnly(SelectedNode(0)?.Id);
+            edited = PlanEditor.TryAdd(
+                plan,
+                _catalog,
+                leaf.Id,
+                stop,
+                combat ? SelectedNode(1)?.Id : null,
+                combat ? SelectedNode(3)?.Id ?? leaf.Id : null);
         }
         if (!edited.Ok || edited.Plan == null)
         {
@@ -1129,6 +1223,8 @@ internal sealed class QueueForm : UserControl
     private StopSpec? BuildStop()
     {
         var skillId = SelectedNode(0)?.Id ?? "";
+        if (CombatEditor.ExhaustOnly(skillId))
+            return _combatRadio.Checked ? new StopSpec { Kind = StopKind.Exhaust } : null;
         if (_builtinMode)
             return BuiltinChoice() is BuiltinStopChoice choice ? BuiltinStop.TryBuild(choice, BuiltinNumber(), skillId) : null;
         if (_skillIsInfinite == true)
