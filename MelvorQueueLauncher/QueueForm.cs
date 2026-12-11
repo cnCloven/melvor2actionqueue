@@ -7,6 +7,7 @@ internal sealed class QueueForm : UserControl
 {
     private const int MaxLevels = 5;
     private const int RailWidth = 300;
+    private const int PathColumn = 1;
     private const int DeleteColumn = 4;
     private const string BlueprintFilter = "任务蓝图 (*.json)|*.json";
     private static readonly Color Ink = Color.FromArgb(22, 24, 29);
@@ -122,14 +123,18 @@ internal sealed class QueueForm : UserControl
         _grid.SelectionMode = DataGridViewSelectionMode.FullRowSelect;
         _grid.MultiSelect = true;
         _grid.ColumnHeadersHeightSizeMode = DataGridViewColumnHeadersHeightSizeMode.DisableResizing;
-        _grid.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = "序号", Width = 44, DefaultCellStyle = new DataGridViewCellStyle { Font = MonoFont } });
-        _grid.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = "技能+子层级", AutoSizeMode = DataGridViewAutoSizeColumnMode.Fill, DefaultCellStyle = new DataGridViewCellStyle { Font = UiFont } });
-        _grid.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = "停止条件", Width = 120 });
-        _grid.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = "状态", Width = 56 });
+        _grid.AllowUserToResizeColumns = true;
+        _grid.AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.None;
+        _grid.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = "序号", Width = 48, MinimumWidth = 36, AutoSizeMode = DataGridViewAutoSizeColumnMode.None, DefaultCellStyle = new DataGridViewCellStyle { Font = MonoFont } });
+        _grid.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = "技能+子层级", Width = 240, MinimumWidth = 80, AutoSizeMode = DataGridViewAutoSizeColumnMode.None, DefaultCellStyle = new DataGridViewCellStyle { Font = UiFont } });
+        _grid.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = "停止条件", Width = 160, MinimumWidth = 72, AutoSizeMode = DataGridViewAutoSizeColumnMode.None });
+        _grid.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = "状态", Width = 72, MinimumWidth = 48, AutoSizeMode = DataGridViewAutoSizeColumnMode.None });
         _grid.Columns.Add(new DataGridViewButtonColumn
         {
             HeaderText = "",
-            Width = 36,
+            Width = 40,
+            MinimumWidth = 32,
+            AutoSizeMode = DataGridViewAutoSizeColumnMode.None,
             FlatStyle = FlatStyle.Flat,
             DefaultCellStyle = new DataGridViewCellStyle { BackColor = Paper, ForeColor = InkText, SelectionBackColor = Paper, SelectionForeColor = InkText },
         });
@@ -140,7 +145,8 @@ internal sealed class QueueForm : UserControl
         _grid.Controls.Add(_meter);
         _grid.Controls.Add(_meterText);
         _grid.Scroll += (_, _) => PlaceMeter();
-        _grid.Resize += (_, _) => PlaceMeter();
+        _grid.Resize += (_, _) => OnGridResize();
+        _grid.ColumnWidthChanged += (_, _) => PlaceMeter();
         _bottom.Controls.Add(_statusLine);
         _bottom.Controls.Add(_dot);
 
@@ -857,8 +863,8 @@ internal sealed class QueueForm : UserControl
             return;
         }
 
-        var row = _grid.GetRowDisplayRectangle(plan.Index, false);
-        if (row.Height <= 0 || row.Bottom <= 0 || row.Top >= _grid.ClientSize.Height)
+        var row = _grid.GetRowDisplayRectangle(plan.Index, true);
+        if (row.Height <= 0 || row.Width <= 0 || row.Bottom <= 0 || row.Top >= _grid.ClientSize.Height)
         {
             HideMeter();
             return;
@@ -866,15 +872,24 @@ internal sealed class QueueForm : UserControl
 
         var percent = ProgressMath.Percent(_shownProgress) ?? 0;
         var label = ProgressMath.PercentLabel(_shownProgress);
-        var span = Math.Max(0, row.Width - DeleteColumnWidth());
+        var text = _shownProgress.Done + "/" + _shownProgress.Target + "  " + label;
+        var measured = TextRenderer.MeasureText(text, MonoFont, Size.Empty, TextFormatFlags.NoPadding);
+        var delete = _grid.Columns.Count > DeleteColumn ? _grid.GetColumnDisplayRectangle(DeleteColumn, true) : Rectangle.Empty;
+        var right = delete.Width > 0 ? Math.Min(row.Right, delete.Left) : row.Right;
+        right = Math.Min(right, _grid.ClientSize.Width);
+        var textWidth = measured.Width + 8;
+        var left = Math.Max(row.Left, right - textWidth);
+        var width = Math.Max(1, right - left);
+        var span = Math.Max(0, right - row.Left);
         _placing = true;
         try
         {
             _meter.BackColor = Color.FromArgb(62, 207, 142);
             _meterText.BackColor = CurrentGreen;
+            _meterText.TextAlign = ContentAlignment.MiddleLeft;
             _meter.SetBounds(row.Left, Math.Max(row.Top, row.Bottom - 3), Math.Max(0, span * percent / 100), 3);
-            _meterText.Text = _shownProgress.Done + "/" + _shownProgress.Target + "  " + label;
-            _meterText.SetBounds(row.Left + Math.Max(0, span - 140), row.Top + 1, Math.Min(140, span), Math.Max(1, row.Height - 4));
+            _meterText.Text = text;
+            _meterText.SetBounds(left, row.Top + 1, width, Math.Max(1, row.Height - 4));
             _meter.Visible = true;
             _meterText.Visible = true;
             _meter.BringToFront();
@@ -885,9 +900,6 @@ internal sealed class QueueForm : UserControl
             _placing = false;
         }
     }
-
-    private int DeleteColumnWidth()
-        => _grid.Columns.Count > DeleteColumn ? _grid.Columns[DeleteColumn].Width : 36;
 
     private static string StatusMark(QueuePlan plan, int i)
     {
@@ -929,6 +941,49 @@ internal sealed class QueueForm : UserControl
     {
         _detail = text;
         ShowStatusLine();
+    }
+
+    private int _columnViewport = -1;
+    private bool _fittingColumns;
+
+    private void OnGridResize()
+    {
+        FitPathColumn();
+        PlaceMeter();
+    }
+
+    private void FitPathColumn()
+    {
+        if (_fittingColumns || _grid.Columns.Count <= PathColumn)
+            return;
+        var viewport = _grid.ClientSize.Width;
+        if (viewport <= 0 || viewport == _columnViewport)
+            return;
+        _fittingColumns = true;
+        try
+        {
+            var others = 0;
+            for (var i = 0; i < _grid.Columns.Count; i++)
+            {
+                if (i != PathColumn)
+                    others += _grid.Columns[i].Width;
+            }
+
+            var scroll = 0;
+            foreach (Control control in _grid.Controls)
+            {
+                if (control is VScrollBar { Visible: true } bar)
+                    scroll = bar.Width;
+            }
+
+            var path = _grid.Columns[PathColumn];
+            path.Width = Math.Max(path.MinimumWidth, viewport - scroll - others);
+            _columnViewport = viewport;
+        }
+        finally
+        {
+            _fittingColumns = false;
+        }
     }
 
     private string? _loggedStatus;
@@ -1043,7 +1098,8 @@ internal sealed class QueueForm : UserControl
                 return;
             }
 
-            edited = BuiltinApply.TryAddExpanded(plan, _catalog, _book, leaf.Id, choice, BuiltinNumber(), out var bring);
+            var listed = BuiltinApply.ListedAction(_book, SelectedNode(0)?.Id, leaf.Id);
+            edited = BuiltinApply.TryAddExpanded(plan, _catalog, _book, listed, choice, BuiltinNumber(), out var bring);
             if (edited.Ok)
                 SetDetail(bring.Count == 0 ? "" : string.Join("，", bring.Select(item => "自备 " + item.Name + " " + item.Quantity)));
         }

@@ -66,11 +66,34 @@ public static class CatalogPath
 {
     public static string? Find(IReadOnlyList<CatalogNode>? catalog, string actionId)
     {
-        if (catalog == null)
+        if (catalog == null || actionId.Length == 0)
             return null;
-        foreach (var skill in catalog)
+        var exact = Walk(catalog, node => node.IsLeaf && node.Id == actionId);
+        if (exact != null)
+            return exact;
+        var wanted = ActionAddress.Split(actionId);
+        if (wanted.SkillId.Length > 0)
         {
-            var path = FindIn(skill, actionId);
+            foreach (var skill in catalog)
+            {
+                if (skill.Id != wanted.SkillId)
+                    continue;
+                var path = Walk(new[] { skill }, node => node.IsLeaf && ActionAddress.Split(node.Id).EntityId == wanted.EntityId);
+                if (path != null)
+                    return path;
+            }
+
+            return null;
+        }
+
+        return Walk(catalog, node => node.IsLeaf && ActionAddress.Split(node.Id).EntityId == wanted.EntityId);
+    }
+
+    static string? Walk(IReadOnlyList<CatalogNode> nodes, Func<CatalogNode, bool> hit)
+    {
+        foreach (var node in nodes)
+        {
+            var path = WalkNode(node, hit);
             if (path != null)
                 return path;
         }
@@ -78,13 +101,13 @@ public static class CatalogPath
         return null;
     }
 
-    static string? FindIn(CatalogNode node, string actionId)
+    static string? WalkNode(CatalogNode node, Func<CatalogNode, bool> hit)
     {
         if (node.IsLeaf)
-            return node.Id == actionId ? node.Name : null;
+            return hit(node) ? node.Name : null;
         foreach (var child in node.Children)
         {
-            var path = FindIn(child, actionId);
+            var path = WalkNode(child, hit);
             if (path != null)
                 return node.Name + " > " + path;
         }
@@ -196,17 +219,7 @@ public static class PlanEditor
     }
 
     internal static bool ContainsLeaf(IReadOnlyList<CatalogNode> nodes, string id)
-    {
-        foreach (var node in nodes)
-        {
-            if (node.IsLeaf && node.Id == id)
-                return true;
-            if (ContainsLeaf(node.Children, id))
-                return true;
-        }
-
-        return false;
-    }
+        => CatalogPath.Find(nodes, id) != null;
 
     public static EditResult TryMove(QueuePlan disk, int index, int delta)
     {

@@ -7,7 +7,8 @@ namespace MelvorLauncher;
 
 internal sealed class MainForm : Form
 {
-    private static readonly TimeSpan SteamHandoffGrace = TimeSpan.FromSeconds(15);
+    // 见过 Steam 先丢掉一个很小的 Melvor2，大约 20 秒后才出现真正的游戏进程。
+    private static readonly TimeSpan SteamHandoffGrace = TimeSpan.FromSeconds(30);
 
     private readonly QueueForm _queue;
     private readonly System.Windows.Forms.Timer _watch = new() { Interval = 500 };
@@ -15,22 +16,24 @@ internal sealed class MainForm : Form
     private string? _processName;
     private string? _gameDir;
     private DateTime? _goneSinceUtc;
-    private bool _adoptedSteamProcess;
+    private bool _notedGone;
     private int _mirrorTick;
 
     internal MainForm()
     {
         Text = "Melvor 任务队列";
         StartPosition = FormStartPosition.CenterScreen;
-        FormBorderStyle = FormBorderStyle.FixedSingle;
-        MaximizeBox = false;
+        FormBorderStyle = FormBorderStyle.Sizable;
+        MaximizeBox = true;
         ClientSize = new Size(760, 560);
+        // 不能缩得比默认更小，否则右边的选项又会挤成截图里那样。
+        MinimumSize = SizeFromClientSize(new Size(760, 560));
         Font = new Font("Microsoft YaHei UI", 11F);
 
         var located = ActiveActionQueue.GameInstalls.Locate(AppContext.BaseDirectory, SteamLibraries.FindMelvorExecutables());
         _queue = new QueueForm(located) { Dock = DockStyle.Fill };
         _queue.StatusText = "启动器已运行";
-        _queue.GameRunningProvider = () => FindRunningGame() != null;
+        _queue.GameRunningProvider = GameIsRunning;
         Controls.Add(_queue);
         _watch.Tick += WatchGame;
     }
@@ -38,6 +41,7 @@ internal sealed class MainForm : Form
     protected override void OnHandleCreated(EventArgs e)
     {
         base.OnHandleCreated(e);
+        MinimumSize = SizeFromClientSize(new Size(760, 560));
         var on = 1;
         if (DwmSetWindowAttribute(Handle, 20, ref on, sizeof(int)) != 0)
             DwmSetWindowAttribute(Handle, 19, ref on, sizeof(int));
@@ -223,19 +227,30 @@ internal sealed class MainForm : Form
         }
     }
 
+    private bool GameIsRunning()
+    {
+        var running = FindRunningGame();
+        if (running == null)
+            return false;
+        if (!ReferenceEquals(running, _game))
+            running.Dispose();
+        return true;
+    }
+
     private void WatchGame(object? sender, EventArgs e)
     {
         Process? running = FindRunningGame();
         if (running != null)
         {
             _goneSinceUtc = null;
+            _notedGone = false;
             if (!ReferenceEquals(running, _game))
             {
                 _game?.Dispose();
                 _game = running;
-                _adoptedSteamProcess = true;
-                RunLog.Line("游戏进程出现 pid=" + TryGetId(running) + " 内存MB=" + running.WorkingSet64 / (1024 * 1024));
+                RunLog.Line("游戏进程出现 pid=" + TryGetId(running) + " 内存MB=" + WorkingMegabytes(running));
                 RunLog.MirrorMod(_gameDir);
+                _queue.StatusText = "游戏运行中";
             }
 
             if (++_mirrorTick >= 30)
@@ -247,60 +262,69 @@ internal sealed class MainForm : Form
             return;
         }
 
-        // Steam 先退出本次拉起的进程，再另起一个同名进程。这段空窗不要当成游戏已退出。
-        if (!_adoptedSteamProcess)
-        {
-            _goneSinceUtc ??= DateTime.UtcNow;
-            if (DateTime.UtcNow - _goneSinceUtc < SteamHandoffGrace)
-            {
-                return;
-            }
-        }
+        // 换进程的空窗不要写成已退出，监视也不要停，晚出现的进程还得接上。
+        _goneSinceUtc ??= DateTime.UtcNow;
+        if (DateTime.UtcNow - _goneSinceUtc < SteamHandoffGrace)
+            return;
 
-        _watch.Stop();
-        var code = FormatExitCode(_game);
-        RunLog.Line("游戏已退出 退出码 " + code);
+        if (_notedGone)
+            return;
+
+        _notedGone = true;
+        RunLog.Line("游戏已退出 退出码 " + FormatExitCode(_game));
         RunLog.MirrorMod(_gameDir);
-        _queue.StatusText = "游戏已退出，退出码 " + code;
+        _queue.StatusText = "游戏未在运行";
     }
 
     private Process? FindRunningGame()
     {
-        if (IsAlive(_game))
-        {
-            return _game;
-        }
-
         if (string.IsNullOrEmpty(_processName))
-        {
-            return null;
-        }
+            return IsAlive(_game) ? _game : null;
 
-        int previousId = TryGetId(_game);
-        Process? found = null;
+        Process? best = null;
+        long bestSet = -1;
         foreach (Process process in Process.GetProcessesByName(_processName))
         {
-            if (found == null && process.Id != previousId && IsAlive(process))
+            if (!IsAlive(process))
             {
-                found = process;
+                process.Dispose();
                 continue;
             }
 
-            process.Dispose();
+            var set = TryWorkingSet(process);
+            if (best != null && set <= bestSet)
+            {
+                process.Dispose();
+                continue;
+            }
+
+            best?.Dispose();
+            best = process;
+            bestSet = set;
         }
 
-        return found;
+        if (best == null)
+            return null;
+
+        // 同一个进程沿用原来的句柄，避免每半秒都换一个新对象。
+        var bestId = TryGetId(best);
+        if (bestId >= 0 && _game != null && TryGetId(_game) == bestId && IsAlive(_game))
+        {
+            best.Dispose();
+            return _game;
+        }
+
+        return best;
     }
 
     private static bool IsAlive(Process? process)
     {
         if (process == null)
-        {
             return false;
-        }
 
         try
         {
+            process.Refresh();
             if (process.HasExited)
                 return false;
             // 刚拉起的进程工作集还很小，也算活着；挂了一分钟以上仍只有空壳大小的，不当成游戏。
@@ -314,10 +338,29 @@ internal sealed class MainForm : Form
         }
     }
 
+    private static long TryWorkingSet(Process process)
+    {
+        try
+        {
+            return process.WorkingSet64;
+        }
+        catch (Exception)
+        {
+            return 0;
+        }
+    }
+
+    private static long WorkingMegabytes(Process process)
+    {
+        var set = TryWorkingSet(process);
+        return set <= 0 ? 0 : set / (1024 * 1024);
+    }
+
     private static bool IsStaleShell(Process process)
     {
         try
         {
+            process.Refresh();
             return !process.HasExited
                 && process.WorkingSet64 < 1024 * 1024
                 && DateTime.Now - process.StartTime >= TimeSpan.FromMinutes(1);

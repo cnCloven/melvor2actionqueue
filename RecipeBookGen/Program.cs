@@ -138,7 +138,7 @@ static RecipeDef ReadRecipe(
     return new RecipeDef
     {
         Id = id,
-        ActionId = id,
+        ActionId = ActionAddress.Join(skillId, id),
         SkillId = skillId,
         SkillName = skillName,
         Name = Lookup(chinese, english, ""),

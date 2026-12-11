@@ -172,6 +172,19 @@ internal static class LayoutCheck
             var hiddenLevel = All(form).FirstOrDefault(control => control.Text == "子级2");
             if (hiddenLevel is { Visible: true, Height: > 0 })
                 return Fail("没展开的子级仍占高度");
+            foreach (var box in All(form).OfType<ComboBox>())
+            {
+                if (box.Visible && box.Height + 1 < box.PreferredHeight)
+                    return Fail("下拉被压扁 " + box.Height + " < " + box.PreferredHeight);
+            }
+
+            var childBox = All(form).OfType<ComboBox>().FirstOrDefault(box => box.Visible && box.Name != "ManualSkill");
+            if (childBox != null && ScreenBounds(level).Top - ScreenBounds(childBox).Bottom > 48)
+                return Fail("藏起来的子级仍把结束条件顶下去");
+            if (level.Height + 1 < level.PreferredSize.Height)
+                return Fail("等级被压扁 " + level.Height + " < " + level.PreferredSize.Height);
+            if (add.Height + 1 < add.PreferredSize.Height)
+                return Fail("添加被压扁 " + add.Height + " < " + add.PreferredSize.Height);
 
             for (var i = 0; i < skill.Items.Count; i++)
             {
@@ -299,6 +312,8 @@ internal static class LayoutCheck
                 var percentText = All(progressForm).FirstOrDefault(control => control.Visible && control.Text.Contains("25%", StringComparison.Ordinal));
                 if (percentText == null)
                     return Fail("当前行没有百分比");
+                if (!percentText.Text.Contains("5/20", StringComparison.Ordinal))
+                    return Fail("当前行没有已做个数 " + percentText.Text);
                 var progressGrid = All(progressForm).OfType<DataGridView>().First();
                 var rowRect = progressGrid.GetRowDisplayRectangle(0, false);
                 var rowScreen = new Rectangle(progressGrid.PointToScreen(rowRect.Location), rowRect.Size);
@@ -320,6 +335,25 @@ internal static class LayoutCheck
                     return Fail("序号列不是等宽 " + indexFont?.Name);
                 if (pathFont == null || pathFont.Name != "Microsoft YaHei UI")
                     return Fail("路径列不是微软雅黑 " + pathFont?.Name);
+                if (progressGrid.Columns[1].AutoSizeMode == DataGridViewAutoSizeColumnMode.Fill)
+                    return Fail("路径列仍是自动撑满，列宽拖不动");
+                var stopColumn = progressGrid.Columns[2];
+                var stopWidth = stopColumn.Width;
+                stopColumn.Width = stopWidth + 40;
+                Application.DoEvents();
+                if (stopColumn.Width != stopWidth + 40)
+                    return Fail("停止条件列宽没有保住 " + stopColumn.Width);
+                var pathColumn = progressGrid.Columns[1];
+                var pathWanted = Math.Max(pathColumn.MinimumWidth, pathColumn.Width - 36);
+                pathColumn.Width = pathWanted;
+                Application.DoEvents();
+                if (pathColumn.Width != pathWanted)
+                    return Fail("路径列宽被弹回去 " + pathColumn.Width + " 应是 " + pathWanted);
+                if (stopColumn.Width != stopWidth + 40)
+                    return Fail("拉开路径列时停止条件列宽被改掉 " + stopColumn.Width);
+                var gridClient = progressGrid.RectangleToScreen(progressGrid.ClientRectangle);
+                if (!gridClient.Contains(ScreenBounds(percentText)))
+                    return Fail("进度数字不在看得见的表格里 " + ScreenBounds(percentText));
             }
             finally
             {
@@ -357,6 +391,16 @@ internal static class LayoutCheck
             finally
             {
                 colorRoot.Delete(true);
+            }
+
+            using (var main = new MainForm())
+            {
+                if (main.FormBorderStyle != FormBorderStyle.Sizable || !main.MaximizeBox)
+                    return Fail("窗口不能调整大小");
+                _ = main.Handle;
+                main.Size = new Size(400, 300);
+                if (main.Size.Width + 2 < main.MinimumSize.Width || main.Size.Height + 2 < main.MinimumSize.Height)
+                    return Fail("窗口能缩得比默认还小 " + main.Size + " min " + main.MinimumSize);
             }
 
             Console.WriteLine("layout-check ok");

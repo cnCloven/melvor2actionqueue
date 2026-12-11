@@ -34,6 +34,29 @@ public class RecipePlanTests
         return recipe;
     }
 
+    static RecipeDef Addressed(string entityId, string skill, string name, string product, int batch, bool fixedYield, params (string Item, string ItemName, int Qty)[] inputs)
+    {
+        var recipe = Recipe(entityId, skill, name, product, batch, inputs);
+        recipe.Fixed = fixedYield;
+        recipe.ActionId = ActionAddress.Join(skill, entityId);
+        return recipe;
+    }
+
+    static List<RecipeDef> GemBolts(string gem)
+    {
+        var entity = "MelvorBase:" + gem;
+        var uncut = "MelvorBase:Uncut" + gem;
+        return
+        [
+            Addressed(entity, "MelvorBase:Mining", gem + " Vein", uncut, 1, false),
+            Addressed(entity, "MelvorBase:Crafting", gem, entity, 1, true, (uncut, "未加工", 1)),
+            Addressed("MelvorBase:HeadlessBolts", "MelvorBase:Smithing", "无头弩箭", "MelvorBase:HeadlessBolts", 15, true),
+            Addressed("MelvorBase:HeadlessBoltPack", "MelvorBase:Smithing", "无头弩箭包", "MelvorBase:HeadlessBolts", 1, true),
+            Addressed("MelvorBase:" + gem + "Bolts", "MelvorBase:Fletching", gem + " Bolts", "MelvorBase:" + gem + "Bolts", 3, true,
+                (entity, gem, 1), ("MelvorBase:HeadlessBolts", "无头弩箭", 3)),
+        ];
+    }
+
     static int CountOf(ExpandResult result, string actionId)
         => result.Tasks.Single(task => task.ActionId == actionId).Count;
 
@@ -622,6 +645,72 @@ public class RecipePlanTests
     }
 
     [Fact]
+    public void BuiltinTree_KeepsOldBareLeaves_WhenTheBookIsQualified()
+    {
+        var catalog = new List<CatalogNode>
+        {
+            new()
+            {
+                Id = "MelvorBase:Mining",
+                Name = "采矿",
+                Children = { new CatalogNode { Id = "MelvorBase:Sapphire", Name = "蓝宝石矿脉", Level = 20 } },
+            },
+            new()
+            {
+                Id = "MelvorBase:Crafting",
+                Name = "制造",
+                Children = { new CatalogNode { Id = "MelvorBase:Sapphire", Name = "蓝宝石", Level = 20 } },
+            },
+            new()
+            {
+                Id = "MelvorBase:Combat",
+                Name = "战斗",
+                Children = { new CatalogNode { Id = "MelvorBase:SapphireDragon", Name = "蓝宝石龙" } },
+            },
+            new()
+            {
+                Id = "MelvorBase:Fletching",
+                Name = "弓匠",
+                Children = { new CatalogNode { Id = "MelvorBase:Fletching>MelvorBase:SapphireBolts", Name = "蓝宝石弩箭", Level = 26 } },
+            },
+        };
+        var tree = BuiltinTree.Filter(catalog, new[]
+        {
+            "MelvorBase:Mining>MelvorBase:Sapphire",
+            "MelvorBase:Crafting>MelvorBase:Sapphire",
+            "MelvorBase:Fletching>MelvorBase:OtherBolts",
+        });
+        Assert.Equal(new[] { "采矿", "制造" }, tree.Select(node => node.Name).ToArray());
+        Assert.Equal("蓝宝石矿脉", tree[0].Children.Single().Name);
+        Assert.Equal("蓝宝石", tree[1].Children.Single().Name);
+    }
+
+    [Fact]
+    public void BuiltinAdd_BareCatalogLeaf_UsesTheRecipeForThatSkill()
+    {
+        var book = GemBolts("Sapphire");
+        static CatalogNode Skill(string id, params string[] leaves) => new()
+        {
+            Id = id,
+            Name = id,
+            Children = leaves.Select(leaf => CatalogNode.Leaf(leaf, leaf)).ToList(),
+        };
+        var catalog = new List<CatalogNode>
+        {
+            Skill("MelvorBase:Mining", "MelvorBase:Sapphire"),
+            Skill("MelvorBase:Crafting", "MelvorBase:Sapphire"),
+            Skill("MelvorBase:Smithing", "MelvorBase:HeadlessBolts", "MelvorBase:HeadlessBoltPack"),
+            Skill("MelvorBase:Fletching", "MelvorBase:SapphireBolts"),
+        };
+        var listed = BuiltinApply.ListedAction(book, "MelvorBase:Fletching", "MelvorBase:SapphireBolts");
+        Assert.Equal("MelvorBase:Fletching>MelvorBase:SapphireBolts", listed);
+        Assert.Equal(listed, BuiltinApply.ListedAction(book, "MelvorBase:Fletching", listed));
+        var edited = BuiltinApply.TryAddExpanded(new QueuePlan(), catalog, book, listed, BuiltinStopChoice.TotalCount, "3", out _);
+        Assert.True(edited.Ok, edited.Error);
+        Assert.Contains(edited.Plan!.Items, item => item.ActionId == "MelvorBase:Crafting>MelvorBase:Sapphire");
+    }
+
+    [Fact]
     public void MiningRock_IsNotBlockedForMissingRecipeMaterials()
     {
         Assert.False(StartGate.MissingMaterials(false, gatheringTarget: true));
@@ -658,6 +747,153 @@ public class RecipePlanTests
         Assert.Equal(2, edited.Plan.Items.Last().Stop.Count);
         Assert.Contains(bring, item => item.Name == "羽毛");
         Assert.Equal(2, plan.Items.Count);
+    }
+
+    [Fact]
+    public void SapphireBolts3_MinesThenCutsThenFletches_AndBringsHeadlessBolts()
+    {
+        var book = GemBolts("Sapphire");
+        var result = RecipeExpand.Expand(book, "MelvorBase:Fletching>MelvorBase:SapphireBolts", 3);
+        Assert.True(result.Ok, result.Error);
+        var vein = "MelvorBase:Mining>MelvorBase:Sapphire";
+        var cut = "MelvorBase:Crafting>MelvorBase:Sapphire";
+        var bolts = "MelvorBase:Fletching>MelvorBase:SapphireBolts";
+        var mined = BankOf(result, vein);
+        Assert.Equal(1, mined.Amount);
+        Assert.Equal("MelvorBase:UncutSapphire", mined.ItemId);
+        Assert.Equal(1, CountOf(result, cut));
+        Assert.Equal(1, CountOf(result, bolts));
+        Assert.True(IndexOf(result, vein) < IndexOf(result, cut));
+        Assert.True(IndexOf(result, cut) < IndexOf(result, bolts));
+        Assert.DoesNotContain(result.Bring, item => item.Name == "未加工");
+        Assert.Equal(1, CountOf(result, "MelvorBase:Smithing>MelvorBase:HeadlessBolts"));
+        Assert.True(IndexOf(result, "MelvorBase:Smithing>MelvorBase:HeadlessBolts") < IndexOf(result, bolts));
+        Assert.DoesNotContain(result.Tasks, task => task.ActionId.EndsWith("HeadlessBoltPack", StringComparison.Ordinal));
+        Assert.DoesNotContain(result.Bring, item => item.Name == "无头弩箭");
+
+        var plan = new QueuePlan();
+        var catalog = book.Select(recipe => CatalogNode.Leaf(recipe.ActionId, recipe.Name)).ToList();
+        var edited = BuiltinApply.TryAddExpanded(plan, catalog, book, bolts, BuiltinStopChoice.TotalCount, "3", out var bring);
+        Assert.True(edited.Ok, edited.Error);
+        Assert.Equal(vein, edited.Plan!.Items[0].ActionId);
+        Assert.Equal(StopKind.Quantity, edited.Plan.Items[0].Stop.Kind);
+        Assert.Equal(1, edited.Plan.Items[0].Stop.Amount);
+        Assert.Equal(cut, edited.Plan.Items[1].ActionId);
+        Assert.Equal(1, edited.Plan.Items[1].Stop.Count);
+        Assert.Contains(edited.Plan.Items, item => item.ActionId == "MelvorBase:Smithing>MelvorBase:HeadlessBolts" && item.Stop.Count == 1);
+        Assert.DoesNotContain(bring, item => item.Name == "无头弩箭");
+    }
+
+    [Fact]
+    public void OtherGemBolts_MineBeforeTheCut()
+    {
+        foreach (var gem in new[] { "Ruby", "Emerald", "Diamond", "Topaz", "Jadestone" })
+        {
+            var book = GemBolts(gem);
+            var result = RecipeExpand.Expand(book, "MelvorBase:Fletching>MelvorBase:" + gem + "Bolts", 3);
+            Assert.True(result.Ok, result.Error);
+            var vein = "MelvorBase:Mining>MelvorBase:" + gem;
+            var cut = "MelvorBase:Crafting>MelvorBase:" + gem;
+            Assert.Equal("MelvorBase:Uncut" + gem, BankOf(result, vein).ItemId);
+            Assert.True(IndexOf(result, vein) < IndexOf(result, cut));
+            Assert.Equal(1, CountOf(result, cut));
+            Assert.DoesNotContain(result.Bring, item => item.Name == "未加工");
+        }
+    }
+
+    [Fact]
+    public void SeersIncense_BurnsAfterHerblore_AndBringsVials()
+    {
+        var book = new List<RecipeDef>
+        {
+            Addressed("MelvorBase:EmptyVial", "MelvorBase:Crafting", "药瓶包", "MelvorBase:EmptyVial", 1, true),
+            Addressed("MelvorBase:SeersIncense", "MelvorBase:Herblore", "先知熏香", "MelvorBase:SeersIncense", 1, true,
+                ("MelvorBase:EmptyVial", "药瓶包", 1)),
+            Addressed("MelvorBase:SeersIncense", "MelvorBase:Firemaking", "先知熏香", "MelvorBase:EmptyVial", 1, true,
+                ("MelvorBase:SeersIncense", "先知熏香", 1)),
+        };
+        var result = RecipeExpand.Expand(book, "MelvorBase:Firemaking>MelvorBase:SeersIncense", 1);
+        Assert.True(result.Ok, result.Error);
+        Assert.Equal(1, CountOf(result, "MelvorBase:Herblore>MelvorBase:SeersIncense"));
+        Assert.Equal(1, CountOf(result, "MelvorBase:Firemaking>MelvorBase:SeersIncense"));
+        Assert.Equal(1, CountOf(result, "MelvorBase:Crafting>MelvorBase:EmptyVial"));
+        Assert.True(IndexOf(result, "MelvorBase:Crafting>MelvorBase:EmptyVial") < IndexOf(result, "MelvorBase:Herblore>MelvorBase:SeersIncense"));
+        Assert.True(IndexOf(result, "MelvorBase:Herblore>MelvorBase:SeersIncense") < IndexOf(result, "MelvorBase:Firemaking>MelvorBase:SeersIncense"));
+        Assert.DoesNotContain(result.Bring, item => item.Name == "药瓶包");
+    }
+
+    [Fact]
+    public void TreantRemains_ChopsBeforeBurning_AsCraftCounts()
+    {
+        var book = new List<RecipeDef>
+        {
+            Addressed("MelvorBase:TreantRemains", "MelvorBase:Woodcutting", "树人残骸", "MelvorBase:TreantRemains", 1, true),
+            Addressed("MelvorBase:TreantRemains", "MelvorBase:Firemaking", "树人残骸", "MelvorBase:Ash", 50, true,
+                ("MelvorBase:TreantRemains", "树人残骸", 1)),
+        };
+        var result = RecipeExpand.Expand(book, "MelvorBase:Firemaking>MelvorBase:TreantRemains", 1);
+        Assert.True(result.Ok, result.Error);
+        Assert.Equal(StopKind.CraftCount, result.Tasks.Single(task => task.ActionId == "MelvorBase:Woodcutting>MelvorBase:TreantRemains").Kind);
+        Assert.Equal(1, CountOf(result, "MelvorBase:Woodcutting>MelvorBase:TreantRemains"));
+        Assert.Equal(1, CountOf(result, "MelvorBase:Firemaking>MelvorBase:TreantRemains"));
+        Assert.True(IndexOf(result, "MelvorBase:Woodcutting>MelvorBase:TreantRemains") < IndexOf(result, "MelvorBase:Firemaking>MelvorBase:TreantRemains"));
+    }
+
+    [Fact]
+    public void OakLog_StaysBring_WhenWoodcuttingAndFarmingBothFixed()
+    {
+        var book = new List<RecipeDef>
+        {
+            Addressed("MelvorBase:OakTree", "MelvorBase:Woodcutting", "橡树", "MelvorBase:OakLog", 1, true),
+            Addressed("MelvorBase:OakTree", "MelvorBase:Farming", "橡树", "MelvorBase:OakLog", 250, true,
+                ("MelvorBase:OakTreeSeed", "橡树种子", 1)),
+            Addressed("MelvorBase:OakBow", "MelvorBase:Fletching", "橡木弓", "MelvorBase:OakBow", 1, true,
+                ("MelvorBase:OakLog", "橡木", 1)),
+        };
+        var result = RecipeExpand.Expand(book, "MelvorBase:Fletching>MelvorBase:OakBow", 1);
+        Assert.True(result.Ok, result.Error);
+        Assert.DoesNotContain(result.Tasks, task => task.ActionId.EndsWith("MelvorBase:OakTree", StringComparison.Ordinal));
+        Assert.Contains(result.Bring, item => item.Name == "橡木" && item.Quantity == 1);
+        Assert.NotEqual(book[0].ActionId, book[1].ActionId);
+    }
+
+    [Fact]
+    public void Book_SapphireBolts_SmithsNamedHeadlessBolts_ThenMinesTheIron()
+    {
+        var book = RecipeBook.Read(FindBook()).Recipes;
+        var result = RecipeExpand.Expand(book, "MelvorBase:Fletching>MelvorBase:SapphireBolts", 3);
+        Assert.True(result.Ok, result.Error);
+        Assert.Equal(1, CountOf(result, "MelvorBase:Smithing>MelvorBase:HeadlessBolts"));
+        Assert.Equal(1, CountOf(result, "MelvorBase:Smithing>MelvorBase:IronBar"));
+        Assert.Equal(1, BankOf(result, "MelvorBase:Mining>MelvorBase:IronOre").Amount);
+        Assert.DoesNotContain(result.Tasks, task => task.ActionId.EndsWith("HeadlessBoltPack", StringComparison.Ordinal));
+        Assert.DoesNotContain(result.Bring, item => item.Name == "无头弩箭");
+        Assert.True(IndexOf(result, "MelvorBase:Mining>MelvorBase:IronOre") < IndexOf(result, "MelvorBase:Smithing>MelvorBase:IronBar"));
+        Assert.True(IndexOf(result, "MelvorBase:Smithing>MelvorBase:IronBar") < IndexOf(result, "MelvorBase:Smithing>MelvorBase:HeadlessBolts"));
+        Assert.True(IndexOf(result, "MelvorBase:Smithing>MelvorBase:HeadlessBolts") < IndexOf(result, "MelvorBase:Fletching>MelvorBase:SapphireBolts"));
+    }
+
+    static string FindBook()
+    {
+        var dir = new DirectoryInfo(AppContext.BaseDirectory);
+        while (dir != null)
+        {
+            var candidate = Path.Combine(dir.FullName, "MelvorQueueLauncher", "RecipeBook.json");
+            if (File.Exists(candidate))
+                return candidate;
+            dir = dir.Parent;
+        }
+        throw new FileNotFoundException("RecipeBook.json");
+    }
+
+    [Fact]
+    public void SapphireVein_StillCannotBeExpandedByCount()
+    {
+        var book = GemBolts("Sapphire");
+        var result = RecipeExpand.Expand(book, "MelvorBase:Mining>MelvorBase:Sapphire", 5);
+        Assert.False(result.Ok);
+        Assert.Equal("不能按个数排", result.Error);
+        Assert.Empty(result.Tasks);
     }
 
     [Fact]

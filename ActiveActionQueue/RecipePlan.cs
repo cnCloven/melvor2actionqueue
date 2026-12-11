@@ -91,7 +91,7 @@ public static class RecipeExpand
     {
         if (count <= 0)
             return ExpandResult.Fail("个数不合法");
-        var target = recipes.FirstOrDefault(recipe => recipe.Id == recipeId);
+        var target = recipes.FirstOrDefault(recipe => recipe.ActionId == recipeId);
         if (target == null)
             return ExpandResult.Fail("没有这条配方");
         if (!target.Fixed || target.Batch <= 0)
@@ -143,7 +143,7 @@ public static class RecipeExpand
         Dictionary<string, HashSet<string>> edges,
         ref bool tooBig)
     {
-        if (!stack.Add(recipe.Id))
+        if (!stack.Add(recipe.ActionId))
             return false;
         var completions = Ceil(need, recipe.Batch);
         if (!planned.TryGetValue(recipe.ActionId, out var node))
@@ -154,26 +154,26 @@ public static class RecipeExpand
         if (node.ByBank)
         {
             tooBig = true;
-            stack.Remove(recipe.Id);
+            stack.Remove(recipe.ActionId);
             return false;
         }
         node.Count += completions;
         foreach (var input in recipe.Inputs)
         {
             var amount = (long)input.Quantity * completions;
-            if (producers.TryGetValue(input.ItemId, out var makers) && makers.Count == 1)
+            if (producers.TryGetValue(input.ItemId, out var makers) && ChooseFixed(makers, input.ItemId) is RecipeDef maker)
             {
-                if (!Schedule(makers[0], amount, stack, recipes, producers, planned, bring, bringNames, edges, ref tooBig))
+                if (!Schedule(maker, amount, stack, recipes, producers, planned, bring, bringNames, edges, ref tooBig))
                 {
                     if (tooBig)
                     {
-                        stack.Remove(recipe.Id);
+                        stack.Remove(recipe.ActionId);
                         return false;
                     }
                     AddBring(bring, bringNames, input.Name, input.ItemId, amount);
                     continue;
                 }
-                Link(edges, makers[0].ActionId, recipe.ActionId);
+                Link(edges, maker.ActionId, recipe.ActionId);
                 continue;
             }
             var gather = BankSource(recipes, input.ItemId, producers);
@@ -186,7 +186,7 @@ public static class RecipeExpand
             {
                 if (tooBig)
                 {
-                    stack.Remove(recipe.Id);
+                    stack.Remove(recipe.ActionId);
                     return false;
                 }
                 AddBring(bring, bringNames, input.Name, input.ItemId, amount);
@@ -196,8 +196,24 @@ public static class RecipeExpand
         }
         foreach (var currency in recipe.Currencies)
             AddBring(bring, bringNames, currency.Name, currency.ItemId, (long)currency.Quantity * completions);
-        stack.Remove(recipe.Id);
+        stack.Remove(recipe.ActionId);
         return true;
+    }
+
+    static RecipeDef? ChooseFixed(List<RecipeDef> makers, string itemId)
+    {
+        if (makers.Count == 1)
+            return makers[0];
+        RecipeDef? named = null;
+        foreach (var maker in makers)
+        {
+            if (maker.Id != itemId)
+                continue;
+            if (named != null)
+                return null;
+            named = maker;
+        }
+        return named;
     }
 
     static RecipeDef? BankSource(
@@ -241,12 +257,12 @@ public static class RecipeExpand
         Dictionary<string, string> bringNames,
         ref bool tooBig)
     {
-        if (!stack.Add(recipe.Id))
+        if (!stack.Add(recipe.ActionId))
             return false;
         if (need > int.MaxValue)
         {
             tooBig = true;
-            stack.Remove(recipe.Id);
+            stack.Remove(recipe.ActionId);
             return false;
         }
         var first = !planned.TryGetValue(recipe.ActionId, out var node);
@@ -258,7 +274,7 @@ public static class RecipeExpand
         if (!node!.ByBank || node.Amount > int.MaxValue - need)
         {
             tooBig = true;
-            stack.Remove(recipe.Id);
+            stack.Remove(recipe.ActionId);
             return false;
         }
         node.Amount += need;
@@ -269,7 +285,7 @@ public static class RecipeExpand
             foreach (var currency in recipe.Currencies)
                 AddBring(bring, bringNames, currency.Name, currency.ItemId, currency.Quantity);
         }
-        stack.Remove(recipe.Id);
+        stack.Remove(recipe.ActionId);
         return true;
     }
 
@@ -398,6 +414,15 @@ public static class BuiltinApply
         return EditResult.Done(next);
     }
 
+    public static string ListedAction(IReadOnlyList<RecipeDef> book, string? skillId, string leafId)
+    {
+        if (book.Any(item => item.ActionId == leafId))
+            return leafId;
+        if (leafId.Contains('>') || string.IsNullOrEmpty(skillId))
+            return leafId;
+        return book.FirstOrDefault(item => item.SkillId == skillId && item.Id == leafId)?.ActionId ?? leafId;
+    }
+
     public static EditResult TryAddExpanded(
         QueuePlan disk,
         IReadOnlyList<CatalogNode>? catalog,
@@ -423,7 +448,7 @@ public static class BuiltinApply
                 level = number;
         }
 
-        var expanded = RecipeExpand.Expand(book, recipe.Id, expandCount);
+        var expanded = RecipeExpand.Expand(book, recipe.ActionId, expandCount);
         if (!expanded.Ok)
             return EditResult.Fail(expanded.Error ?? "不能按个数排");
         bring = expanded.Bring;
@@ -535,7 +560,7 @@ public static class BuiltinPicker
         }
         else if (selected != null && RecipeCounts.TryParse(countText, out var count))
         {
-            var expanded = RecipeExpand.Expand(recipes, selected.Id, count);
+            var expanded = RecipeExpand.Expand(recipes, selected.ActionId, count);
             if (expanded.Ok && expanded.Bring.Count > 0)
             {
                 note = string.Join("\n", expanded.Bring.Select(item => "自备 " + item.Name + " " + item.Quantity));
@@ -597,10 +622,13 @@ public static class BuiltinTree
         var ids = actionIds as HashSet<string> ?? new HashSet<string>(actionIds, StringComparer.Ordinal);
         if (catalog == null || ids.Count == 0)
             return new List<CatalogNode>();
+        var entities = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var id in ids)
+            entities.Add(ActionAddress.Split(id).EntityId);
         var kept = new List<CatalogNode>();
         foreach (var node in catalog)
         {
-            var copy = Keep(node, ids);
+            var copy = Keep(node, ids, entities);
             if (copy != null)
                 kept.Add(copy);
         }
@@ -608,14 +636,14 @@ public static class BuiltinTree
         return Order(kept);
     }
 
-    static CatalogNode? Keep(CatalogNode node, HashSet<string> ids)
+    static CatalogNode? Keep(CatalogNode node, HashSet<string> ids, HashSet<string> entities)
     {
         if (node.IsLeaf)
-            return ids.Contains(node.Id) ? Copy(node, new List<CatalogNode>()) : null;
+            return Listed(node.Id, ids, entities) ? Copy(node, new List<CatalogNode>()) : null;
         var children = new List<CatalogNode>();
         foreach (var child in node.Children)
         {
-            var kept = Keep(child, ids);
+            var kept = Keep(child, ids, entities);
             if (kept != null)
                 children.Add(kept);
         }
@@ -624,6 +652,9 @@ public static class BuiltinTree
             return null;
         return Copy(node, Order(children));
     }
+
+    static bool Listed(string leafId, HashSet<string> ids, HashSet<string> entities)
+        => ids.Contains(leafId) || (!leafId.Contains('>') && entities.Contains(leafId));
 
     static CatalogNode Copy(CatalogNode node, List<CatalogNode> children) => new()
     {

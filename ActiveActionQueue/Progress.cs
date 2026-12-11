@@ -80,6 +80,9 @@ public sealed class ActionCounter
 public static class ProgressMath
 {
     public static TaskProgress? Craft(long? baseline, long? current, int? target)
+        => Gain(baseline, current, target);
+
+    public static TaskProgress? Gain(long? baseline, long? current, long? target)
     {
         if (baseline == null || current == null || target == null || target <= 0)
             return null;
@@ -572,6 +575,7 @@ public static class LiveProgress
 
     static object? FirstIngredient(object component, string actionId)
     {
+        actionId = ActionAddress.Split(actionId).EntityId;
         object? config;
         try
         {

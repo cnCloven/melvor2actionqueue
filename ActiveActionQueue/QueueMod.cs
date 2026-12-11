@@ -557,14 +557,23 @@ sealed class QueueSession
         _log.Line("进度 " + stop.Kind + " owns=" + _progressGameOwns + " base=" + (_progressSample.CountBaseline?.ToString() ?? _progressSample.StockBaseline?.ToString() ?? "-") + " event=" + (_progressSample.Counter == null ? "none" : "on") + " " + (_progressSample.Counter?.Detail ?? ""));
         if (stop.Kind == StopKind.CraftCount)
             LiveStop.LogProducts(game, actionId, "开始前", _log);
-        PublishProgress(LiveProgress.Measure(_progressKind, _progressSample));
+        PublishProgress(CurrentProgress(game));
+    }
+
+    TaskProgress? CurrentProgress(object? game)
+    {
+        if (_progressKind == StopKind.Quantity)
+            return LiveStop.QuantityProgress(game);
+        return _progressSample == null ? null : LiveProgress.Measure(_progressKind, _progressSample);
     }
 
     bool ConsumeProgressStop(object? game)
     {
-        if (!_progressArmed || _progressSample == null || game == null)
+        if (!_progressArmed || game == null)
             return false;
-        var progress = LiveProgress.Measure(_progressKind, _progressSample);
+        if (_progressKind != StopKind.Quantity && _progressSample == null)
+            return false;
+        var progress = CurrentProgress(game);
         PublishProgress(progress);
         if (!ProgressMath.ShouldForceStop(_progressGameOwns, progress))
             return false;
@@ -764,12 +773,16 @@ static class LiveWorld
 
     static bool Matches(object action, string actionId)
     {
+        var wanted = ActionAddress.Split(actionId);
         var description = action.GetType().GetProperty("CurrentDescription")?.GetValue(action);
         var id = description?.GetType().GetProperty("Id")?.GetValue(description) as string;
-        if (id == actionId)
-            return true;
         var entity = action.GetType().GetProperty("Entity")?.GetValue(action);
-        return entity?.GetType().GetProperty("Id")?.GetValue(entity) as string == actionId;
+        var entityId = entity?.GetType().GetProperty("Id")?.GetValue(entity) as string;
+        if (wanted.SkillId.Length == 0)
+            return id == actionId || entityId == actionId;
+        var recipeHit = id == wanted.EntityId || entityId == wanted.EntityId;
+        var skillHit = id == wanted.SkillId || entityId == wanted.SkillId;
+        return recipeHit && skillHit;
     }
 
     public static List<CatalogNode> ListSkills(object game)
@@ -816,7 +829,7 @@ static class LiveWorld
         }
 
         var seen = new HashSet<string>(StringComparer.Ordinal);
-        CollectLeaves(entity, 0, skill.Children, seen);
+        CollectLeaves(entity, 0, skill.Children, seen, eid);
         return skill;
     }
 
@@ -852,7 +865,7 @@ static class LiveWorld
             if (string.IsNullOrEmpty(keyId) || val == null)
                 continue;
             var group = new CatalogNode { Id = keyId, Name = GroupNameOf(val) };
-            FillRecipeChildren(group, val, maps);
+            FillRecipeChildren(group, val, maps, skill.Id);
             skill.Children.Add(group);
             any = true;
         }
@@ -860,7 +873,7 @@ static class LiveWorld
         return any;
     }
 
-    static void FillRecipeChildren(CatalogNode parent, object node, RecipeMaps maps)
+    static void FillRecipeChildren(CatalogNode parent, object node, RecipeMaps maps, string skillId)
     {
         foreach (var prop in node.GetType().GetProperties(BindingFlags.Public | BindingFlags.Instance))
         {
@@ -896,7 +909,7 @@ static class LiveWorld
                 var name = DisplayNameOf(target);
                 if (string.IsNullOrEmpty(name) && maps.IdToName.TryGetValue(id, out var mappedName))
                     name = mappedName;
-                parent.Children.Add(new CatalogNode { Id = id, Name = name, Level = LevelOf(target) });
+                parent.Children.Add(new CatalogNode { Id = ActionAddress.Join(skillId, id), Name = name, Level = LevelOf(target) });
             }
         }
     }
@@ -1021,7 +1034,7 @@ static class LiveWorld
         return display?.ToString() ?? obj.GetType().GetProperty("Id")?.GetValue(obj) as string ?? "";
     }
 
-    internal static void CollectLeaves(object obj, int depth, List<CatalogNode> leaves, HashSet<string> seen)
+    internal static void CollectLeaves(object obj, int depth, List<CatalogNode> leaves, HashSet<string> seen, string? skillId = null)
     {
         if (depth > 3)
             return;
@@ -1051,7 +1064,7 @@ static class LiveWorld
                 foreach (var child in dictionary.Values)
                 {
                     if (child != null)
-                        CollectLeaves(child, depth + 1, leaves, seen);
+                        CollectLeaves(child, depth + 1, leaves, seen, skillId);
                 }
 
                 continue;
@@ -1059,7 +1072,7 @@ static class LiveWorld
 
             if (property.Name == "Config")
             {
-                CollectLeaves(value, depth + 1, leaves, seen);
+                CollectLeaves(value, depth + 1, leaves, seen, skillId);
                 continue;
             }
 
@@ -1068,19 +1081,20 @@ static class LiveWorld
                 foreach (var item in sequence)
                 {
                     if (item != null)
-                        TryAddLeaf(item, leaves, seen);
+                        TryAddLeaf(item, leaves, seen, skillId);
                 }
             }
         }
     }
 
-    static void TryAddLeaf(object item, List<CatalogNode> leaves, HashSet<string> seen)
+    static void TryAddLeaf(object item, List<CatalogNode> leaves, HashSet<string> seen, string? skillId)
     {
         if (item.GetType().GetProperty("Id")?.GetValue(item) is not string id || id.Length == 0)
             return;
         if (!seen.Add(id))
             return;
-        leaves.Add(new CatalogNode { Id = id, Name = DisplayNameOf(item), Level = LevelOf(item) });
+        var leafId = string.IsNullOrEmpty(skillId) ? id : ActionAddress.Join(skillId, id);
+        leaves.Add(new CatalogNode { Id = leafId, Name = DisplayNameOf(item), Level = LevelOf(item) });
     }
 
     internal static int? LevelOf(object recipe)
@@ -1170,6 +1184,8 @@ static class LiveStop
     static int _watchLevel;
     static string? _watchItem;
     static long _watchAmount;
+    static long _watchBaseline;
+    static long _watchGain;
 
     public static void ArmLevelWatch(string skillId, int level)
     {
@@ -1181,6 +1197,8 @@ static class LiveStop
     {
         _watchSkill = null;
         _watchItem = null;
+        _watchBaseline = 0;
+        _watchGain = 0;
     }
 
     internal static bool LevelWatching => _watchSkill != null;
@@ -1204,7 +1222,19 @@ static class LiveStop
     static void ArmQuantityWatch(string itemId, long baseline, long amount)
     {
         _watchItem = itemId;
+        _watchBaseline = baseline;
+        _watchGain = amount;
         _watchAmount = baseline > long.MaxValue - amount ? long.MaxValue : baseline + amount;
+    }
+
+    internal static TaskProgress? QuantityProgress(object? game)
+    {
+        if (_watchItem == null || _watchGain <= 0 || game == null)
+            return null;
+        var owned = OwnedCount(game, _watchItem);
+        if (owned == null)
+            return null;
+        return ProgressMath.Gain(_watchBaseline, owned, _watchGain);
     }
 
     static long? OwnedCount(object game, string itemId)
@@ -1582,7 +1612,7 @@ static class LiveStop
                             metList.Add((keyId ?? "?") + (can ? "*" : ""));
                         }
                     }
-                    if (keyId == actionId)
+                    if (keyId == ActionAddress.Split(actionId).EntityId)
                     {
                         selectArg = val;
                         if (reqMet != null && val != null && canCreate != null && canCreate.GetParameters().Length == 1 && canCreate.GetParameters()[0].ParameterType.IsInstanceOfType(val))
@@ -1778,6 +1808,11 @@ static class LiveStop
 
     static object? FindActionComponent(object entity, string actionId, ModLog? log = null)
     {
+        var skillId = entity.GetType().GetProperty("Id")?.GetValue(entity) as string ?? "";
+        var recipeId = ActionAddress.Split(actionId).EntityId;
+        if (ActionTarget.First(new[] { new ActionTarget.Candidate(skillId, recipeId) }, actionId) == null)
+            return null;
+        actionId = recipeId;
         if (entity.GetType().GetProperty("Components")?.GetValue(entity) is not System.Collections.IDictionary components)
             return null;
         foreach (var value in components.Values)
@@ -1833,6 +1868,7 @@ static class LiveStop
 
     static bool ComponentMatches(object component, string actionId)
     {
+        actionId = ActionAddress.Split(actionId).EntityId;
         if (component.GetType().GetProperty("Id")?.GetValue(component) as string == actionId)
             return true;
         var entity = component.GetType().GetProperty("Entity")?.GetValue(component);
@@ -1894,6 +1930,7 @@ static class LiveStop
 
     static object? FindActiveLocation(object component, string actionId)
     {
+        actionId = ActionAddress.Split(actionId).EntityId;
         object? locations;
         try
         {
@@ -1915,6 +1952,7 @@ static class LiveStop
 
     static List<object> FindActiveFishingRecipes(object component, object? location, string actionId)
     {
+        actionId = ActionAddress.Split(actionId).EntityId;
         var found = new List<object>();
         void Add(object? recipe)
         {
@@ -1946,6 +1984,7 @@ static class LiveStop
 
     static bool FishingDescribes(object component, string actionId)
     {
+        actionId = ActionAddress.Split(actionId).EntityId;
         if (component.GetType().GetProperty("IsStarted")?.GetValue(component) is not true)
             return false;
         var description = component.GetType().GetProperty("CurrentDescription")?.GetValue(component);
@@ -1954,6 +1993,7 @@ static class LiveStop
 
     static bool FishingRecipeMatches(object recipe, string actionId)
     {
+        actionId = ActionAddress.Split(actionId).EntityId;
         if (IdOf(recipe) == actionId || IdOf(Prop(recipe, "Recipe")) == actionId || IdOf(Prop(recipe, "Location")) == actionId)
             return true;
         var activeLocation = Prop(recipe, "ActiveLocation");
@@ -2089,6 +2129,7 @@ static class LiveStop
 
     static object? FindGatheringTarget(object component, string propertyName, string actionId)
     {
+        actionId = ActionAddress.Split(actionId).EntityId;
         if (component.GetType().GetProperty(propertyName)?.GetValue(component) is not System.Collections.IEnumerable list || list is string)
             return null;
         foreach (var item in list)
@@ -2391,6 +2432,7 @@ static class LiveStop
 
     static object? FindRecipe(object component, string actionId)
     {
+        actionId = ActionAddress.Split(actionId).EntityId;
         var config = component.GetType().GetProperty("Config")?.GetValue(component);
         if (config == null)
             return null;
@@ -2641,12 +2683,16 @@ static class LiveStop
 
     static bool EntityMatches(object entity, string actionId)
     {
-        if (entity.GetType().GetProperty("Id")?.GetValue(entity) as string == actionId)
+        var wanted = ActionAddress.Split(actionId);
+        var eid = entity.GetType().GetProperty("Id")?.GetValue(entity) as string;
+        if (wanted.SkillId.Length > 0 && eid != wanted.SkillId)
+            return false;
+        if (eid == wanted.EntityId)
             return true;
         var seen = new HashSet<string>(StringComparer.Ordinal);
         var leaves = new List<CatalogNode>();
         LiveWorld.CollectLeaves(entity, 0, leaves, seen);
-        return leaves.Any(entry => entry.Id == actionId);
+        return leaves.Any(entry => entry.Id == wanted.EntityId);
     }
 }
 

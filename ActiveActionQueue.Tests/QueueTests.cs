@@ -869,6 +869,78 @@ public sealed class CatalogPathTests
         Assert.Null(CatalogPath.Find(Array.Empty<CatalogNode>(), "shallow-pools"));
         Assert.Null(CatalogPath.Find(null, "shallow-pools"));
     }
+
+    static IReadOnlyList<CatalogNode> Gems() => new[]
+    {
+        new CatalogNode
+        {
+            Id = "MelvorBase:Mining", Name = "采矿",
+            Children = { CatalogNode.Leaf("MelvorBase:Mining>MelvorBase:Sapphire", "蓝宝石矿脉"), CatalogNode.Leaf("MelvorBase:Mining>MelvorBase:IronOre", "铁矿") },
+        },
+        new CatalogNode
+        {
+            Id = "MelvorBase:Crafting", Name = "制造",
+            Children =
+            {
+                new CatalogNode
+                {
+                    Id = "jewelry", Name = "珠宝和宝石",
+                    Children = { CatalogNode.Leaf("MelvorBase:Crafting>MelvorBase:Sapphire", "蓝宝石") },
+                },
+            },
+        },
+    };
+
+    [Fact]
+    public void QualifiedSapphire_ShowsItsOwnSkill()
+    {
+        Assert.Equal("制造 > 珠宝和宝石 > 蓝宝石", CatalogPath.Find(Gems(), "MelvorBase:Crafting>MelvorBase:Sapphire"));
+        Assert.Equal("采矿 > 蓝宝石矿脉", CatalogPath.Find(Gems(), "MelvorBase:Mining>MelvorBase:Sapphire"));
+    }
+
+    [Fact]
+    public void BareIronOre_ShowsTheOnlyMiningLeaf()
+    {
+        Assert.Equal("采矿 > 铁矿", CatalogPath.Find(Gems(), "MelvorBase:IronOre"));
+    }
+
+    [Fact]
+    public void BareSapphire_ShowsTheFirstSkill_AndStillCountsAsListed()
+    {
+        Assert.Equal("采矿 > 蓝宝石矿脉", CatalogPath.Find(Gems(), "MelvorBase:Sapphire"));
+        Assert.True(PlanEditor.ContainsLeaf(Gems(), "MelvorBase:Sapphire"));
+        Assert.True(PlanEditor.ContainsLeaf(Gems(), "MelvorBase:Crafting>MelvorBase:Sapphire"));
+    }
+
+    [Fact]
+    public void OldBlueprint_AppendsBareAddressWithoutRewritingIt()
+    {
+        var blueprint = new BlueprintFile
+        {
+            Version = 1,
+            Items = { new BlueprintItem { ActionId = "MelvorBase:Sapphire", Stop = new StopSpec { Kind = StopKind.CraftCount, Count = 1 } } },
+        };
+        var edited = BlueprintEditor.TryAppend(new QueuePlan(), Gems(), blueprint);
+        Assert.True(edited.Ok, edited.Error);
+        Assert.Equal("MelvorBase:Sapphire", edited.Plan!.Items[0].ActionId);
+    }
+
+    [Fact]
+    public void CombatLeaf_KeepsTheRawMonsterId()
+    {
+        var skill = CombatCatalog.Build(
+            new CombatCatalog.Loadout[] { new("MelvorBase:Loadout1", "近战1", true) },
+            new CombatCatalog.Area[]
+            {
+                new("MelvorBase:Cave", "洞穴", "宝石群岛", false, new CombatCatalog.Monster[]
+                {
+                    new("MelvorBase:SapphireDragon", "蓝宝石龙", 40),
+                }),
+            });
+        var dragon = skill.Children[0].Children[0].Children[0].Children[0];
+        Assert.Equal("MelvorBase:SapphireDragon", dragon.Id);
+        Assert.Equal("战斗 > 近战1 > 宝石群岛 > 洞穴 > 蓝宝石龙", CatalogPath.Find(new[] { skill }, dragon.Id));
+    }
 }
 
 public sealed class PlanEditTests
@@ -999,6 +1071,8 @@ public sealed class BoundaryTests
         Assert.DoesNotContain("plans.json", open, StringComparison.Ordinal);
         var watch = Slice(source, "private void WatchGame(object? sender, EventArgs e)", "private Process? FindRunningGame()");
         Assert.Contains("SteamHandoffGrace", watch, StringComparison.Ordinal);
+        Assert.DoesNotContain("_watch.Stop()", watch, StringComparison.Ordinal);
+        Assert.DoesNotContain("StatusText = \"游戏已退出", watch, StringComparison.Ordinal);
         Assert.DoesNotContain("plans.json", watch, StringComparison.Ordinal);
     }
 
@@ -1685,6 +1759,20 @@ public sealed class CatalogSortTests
 
 public sealed class ProgressTests
 {
+    [Fact]
+    public void BankGain_CountsHowManyWereGathered()
+    {
+        var progress = ProgressMath.Gain(252, 267, 1000);
+        Assert.NotNull(progress);
+        Assert.Equal(15, progress.Done);
+        Assert.Equal(1000, progress.Target);
+        Assert.Equal("1%", ProgressMath.PercentLabel(progress));
+        Assert.False(ProgressMath.ShouldForceStop(false, progress));
+        Assert.True(ProgressMath.ShouldForceStop(false, ProgressMath.Gain(252, 1252, 1000)));
+        Assert.Null(ProgressMath.Gain(252, 267, 0));
+        Assert.Equal(0, ProgressMath.Gain(252, 200, 1000)!.Done);
+    }
+
     [Fact]
     public void CraftCount_WritesFiveOfTwenty()
     {
