@@ -21,6 +21,8 @@ public sealed class RecipeDef
     public int Batch { get; set; }
     public List<RecipeCost> Inputs { get; set; } = new();
     public List<RecipeCost> Currencies { get; set; } = new();
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public bool Plot { get; set; }
 
     public string ShownName => string.IsNullOrWhiteSpace(Name) ? SourceName : Name;
 
@@ -100,7 +102,7 @@ public static class RecipeExpand
         var producers = new Dictionary<string, List<RecipeDef>>(StringComparer.Ordinal);
         foreach (var recipe in recipes)
         {
-            if (!recipe.Fixed || recipe.Batch <= 0 || string.IsNullOrEmpty(recipe.ProductId))
+            if (recipe.Plot || !recipe.Fixed || recipe.Batch <= 0 || string.IsNullOrEmpty(recipe.ProductId))
                 continue;
             if (!producers.TryGetValue(recipe.ProductId, out var list))
             {
@@ -618,8 +620,13 @@ public static class BuiltinStop
 public static class BuiltinTree
 {
     public static List<CatalogNode> Filter(IReadOnlyList<CatalogNode>? catalog, IEnumerable<string> actionIds)
+        => Filter(catalog, actionIds, Array.Empty<string>());
+
+    public static List<CatalogNode> Filter(IReadOnlyList<CatalogNode>? catalog, IEnumerable<string> actionIds, IEnumerable<string> hidden)
     {
         var ids = actionIds as HashSet<string> ?? new HashSet<string>(actionIds, StringComparer.Ordinal);
+        foreach (var id in hidden)
+            ids.Remove(id);
         if (catalog == null || ids.Count == 0)
             return new List<CatalogNode>();
         var entities = new HashSet<string>(StringComparer.Ordinal);

@@ -840,21 +840,136 @@ public class RecipePlanTests
     }
 
     [Fact]
-    public void OakLog_StaysBring_WhenWoodcuttingAndFarmingBothFixed()
+    public void OakLog_Chops_WhenTheOtherSourceIsAPlot()
     {
         var book = new List<RecipeDef>
         {
             Addressed("MelvorBase:OakTree", "MelvorBase:Woodcutting", "橡树", "MelvorBase:OakLog", 1, true),
-            Addressed("MelvorBase:OakTree", "MelvorBase:Farming", "橡树", "MelvorBase:OakLog", 250, true,
+            Plot("MelvorBase:OakTree", "MelvorBase:Farming", "橡树", "MelvorBase:OakLog", 250,
                 ("MelvorBase:OakTreeSeed", "橡树种子", 1)),
             Addressed("MelvorBase:OakBow", "MelvorBase:Fletching", "橡木弓", "MelvorBase:OakBow", 1, true,
                 ("MelvorBase:OakLog", "橡木", 1)),
         };
         var result = RecipeExpand.Expand(book, "MelvorBase:Fletching>MelvorBase:OakBow", 1);
         Assert.True(result.Ok, result.Error);
-        Assert.DoesNotContain(result.Tasks, task => task.ActionId.EndsWith("MelvorBase:OakTree", StringComparison.Ordinal));
-        Assert.Contains(result.Bring, item => item.Name == "橡木" && item.Quantity == 1);
+        Assert.Equal(1, CountOf(result, "MelvorBase:Woodcutting>MelvorBase:OakTree"));
+        Assert.DoesNotContain(result.Tasks, task => task.ActionId.StartsWith("MelvorBase:Farming>", StringComparison.Ordinal));
+        Assert.DoesNotContain(result.Bring, item => item.Name == "橡木");
         Assert.NotEqual(book[0].ActionId, book[1].ActionId);
+    }
+
+    static RecipeDef Plot(string entityId, string skill, string name, string product, int batch, params (string Item, string ItemName, int Qty)[] inputs)
+    {
+        var recipe = Addressed(entityId, skill, name, product, batch, true, inputs);
+        recipe.Plot = true;
+        return recipe;
+    }
+
+    [Fact]
+    public void HerbloreHerb_IsBrought_AndThePotionStillQueues()
+    {
+        var book = new List<RecipeDef>
+        {
+            Plot("MelvorBase:PenrilHerb", "MelvorBase:Farming", "洋甘菊草", "MelvorBase:PenrilHerb", 100),
+            Addressed("MelvorBase:PenrilPotion", "MelvorBase:Herblore", "草药", "MelvorBase:PenrilPotion", 1, true,
+                ("MelvorBase:PenrilHerb", "草药", 1)),
+        };
+        var result = RecipeExpand.Expand(book, "MelvorBase:Herblore>MelvorBase:PenrilPotion", 1);
+        Assert.True(result.Ok, result.Error);
+        Assert.Equal(1, CountOf(result, "MelvorBase:Herblore>MelvorBase:PenrilPotion"));
+        Assert.Contains(result.Bring, item => item.Name == "草药" && item.Quantity == 1);
+        Assert.DoesNotContain(result.Tasks, task => task.ActionId.StartsWith("MelvorBase:Farming>", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void Potato_IsBrought_EvenWhenPlantingIsNotInTheCatalog()
+    {
+        var book = new List<RecipeDef>
+        {
+            Plot("MelvorBase:Potato", "MelvorBase:Farming", "土豆", "MelvorBase:Potato", 50),
+            Addressed("MelvorBase:PotatoSoup", "MelvorBase:Cooking", "土豆汤", "MelvorBase:PotatoSoup", 1, true,
+                ("MelvorBase:Potato", "土豆", 1)),
+        };
+        var expanded = RecipeExpand.Expand(book, "MelvorBase:Cooking>MelvorBase:PotatoSoup", 1);
+        Assert.True(expanded.Ok, expanded.Error);
+        Assert.Contains(expanded.Bring, item => item.Name == "土豆" && item.Quantity == 1);
+        var catalog = new[] { CatalogNode.Leaf("MelvorBase:Cooking>MelvorBase:PotatoSoup", "土豆汤") };
+        var applied = BuiltinApply.TryApply(new QueuePlan(), catalog, "1", expanded);
+        Assert.True(applied.Ok, applied.Error);
+        Assert.Equal("MelvorBase:Cooking>MelvorBase:PotatoSoup", applied.Plan!.Items.Single().ActionId);
+    }
+
+    [Fact]
+    public void Flour_Mills_AndBringsWheat()
+    {
+        var book = new List<RecipeDef>
+        {
+            Plot("MelvorBase:Wheat", "MelvorBase:Farming", "小麦", "MelvorBase:Wheat", 500),
+            Addressed("MelvorBase:Flour", "MelvorBase:Farming", "面粉", "MelvorBase:Flour", 50, true,
+                ("MelvorBase:Wheat", "小麦", 10)),
+            Addressed("MelvorBase:Bread", "MelvorBase:Cooking", "面包", "MelvorBase:Bread", 1, true,
+                ("MelvorBase:Flour", "面粉", 50)),
+        };
+        var result = RecipeExpand.Expand(book, "MelvorBase:Cooking>MelvorBase:Bread", 1);
+        Assert.True(result.Ok, result.Error);
+        Assert.Equal(1, CountOf(result, "MelvorBase:Farming>MelvorBase:Flour"));
+        Assert.Contains(result.Bring, item => item.Name == "小麦" && item.Quantity == 10);
+        Assert.DoesNotContain(result.Tasks, task => task.ActionId.EndsWith("MelvorBase:Wheat", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void Sugar_Mills_AndBringsSugarcane()
+    {
+        var book = new List<RecipeDef>
+        {
+            Plot("MelvorBase:Sugarcane", "MelvorBase:Farming", "甘蔗", "MelvorBase:Sugarcane", 250),
+            Addressed("MelvorBase:Sugar", "MelvorBase:Farming", "糖", "MelvorBase:Sugar", 50, true,
+                ("MelvorBase:Sugarcane", "甘蔗", 10)),
+            Addressed("MelvorBase:Cake", "MelvorBase:Cooking", "蛋糕", "MelvorBase:Cake", 1, true,
+                ("MelvorBase:Sugar", "糖", 50)),
+        };
+        var result = RecipeExpand.Expand(book, "MelvorBase:Cooking>MelvorBase:Cake", 1);
+        Assert.True(result.Ok, result.Error);
+        Assert.Equal(1, CountOf(result, "MelvorBase:Farming>MelvorBase:Sugar"));
+        Assert.Contains(result.Bring, item => item.Name == "甘蔗" && item.Quantity == 10);
+        Assert.DoesNotContain(result.Tasks, task => task.ActionId.EndsWith("MelvorBase:Sugarcane", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void FineGrain_BringsTheCrops_AndChopsTheFlax()
+    {
+        var book = new List<RecipeDef>
+        {
+            Plot("MelvorBase:Wheat", "MelvorBase:Farming", "小麦", "MelvorBase:Wheat", 500),
+            Plot("MelvorBase:Corn", "MelvorBase:Farming", "玉米", "MelvorBase:Corn", 40),
+            Addressed("MelvorBase:FlaxBush", "MelvorBase:Woodcutting", "亚麻", "MelvorBase:Flax", 1, true),
+            Addressed("MelvorBase:FineGrain", "MelvorBase:Farming", "优质谷物", "MelvorBase:Grain", 240, true,
+                ("MelvorBase:Wheat", "小麦", 40), ("MelvorBase:Corn", "玉米", 10), ("MelvorBase:Flax", "亚麻", 10)),
+        };
+        var result = RecipeExpand.Expand(book, "MelvorBase:Farming>MelvorBase:FineGrain", 1);
+        Assert.True(result.Ok, result.Error);
+        Assert.Contains(result.Bring, item => item.Name == "小麦" && item.Quantity == 40);
+        Assert.Contains(result.Bring, item => item.Name == "玉米" && item.Quantity == 10);
+        Assert.Equal(10, CountOf(result, "MelvorBase:Woodcutting>MelvorBase:FlaxBush"));
+        Assert.True(IndexOf(result, "MelvorBase:Woodcutting>MelvorBase:FlaxBush") < IndexOf(result, "MelvorBase:Farming>MelvorBase:FineGrain"));
+    }
+
+    [Fact]
+    public void FourGrainMills_StayBrought()
+    {
+        var book = new List<RecipeDef>
+        {
+            Addressed("MelvorBase:BasicGrain", "MelvorBase:Farming", "普通谷物", "MelvorBase:Grain", 20, true),
+            Addressed("MelvorBase:QualityGrain", "MelvorBase:Farming", "较好谷物", "MelvorBase:Grain", 40, true),
+            Addressed("MelvorBase:HighQualityGrain", "MelvorBase:Farming", "高质谷物", "MelvorBase:Grain", 80, true),
+            Addressed("MelvorBase:FineGrain", "MelvorBase:Farming", "优质谷物", "MelvorBase:Grain", 240, true),
+            Addressed("MelvorBase:Porridge", "MelvorBase:Cooking", "粥", "MelvorBase:Porridge", 1, true,
+                ("MelvorBase:Grain", "谷物", 1)),
+        };
+        var result = RecipeExpand.Expand(book, "MelvorBase:Cooking>MelvorBase:Porridge", 1);
+        Assert.True(result.Ok, result.Error);
+        Assert.DoesNotContain(result.Tasks, task => task.ActionId.Contains("Grain", StringComparison.Ordinal));
+        Assert.Contains(result.Bring, item => item.Name == "谷物" && item.Quantity == 1);
     }
 
     [Fact]
@@ -894,6 +1009,34 @@ public class RecipePlanTests
         Assert.False(result.Ok);
         Assert.Equal("不能按个数排", result.Error);
         Assert.Empty(result.Tasks);
+    }
+
+    [Fact]
+    public void BuiltinTree_HidesPlotRecipes_AndKeepsTheMill()
+    {
+        var book = new List<RecipeDef>
+        {
+            Plot("MelvorBase:Potato", "MelvorBase:Farming", "土豆", "MelvorBase:Potato", 50),
+            Plot("MelvorBase:PenrilHerb", "MelvorBase:Farming", "草药", "MelvorBase:PenrilHerb", 100),
+            Plot("MelvorBase:OakTree", "MelvorBase:Farming", "橡树", "MelvorBase:OakLog", 250),
+            Addressed("MelvorBase:Flour", "MelvorBase:Farming", "面粉", "MelvorBase:Flour", 50, true),
+            Addressed("MelvorBase:Sugar", "MelvorBase:Farming", "糖", "MelvorBase:Sugar", 50, true),
+        };
+        var catalog = new List<CatalogNode>
+        {
+            new()
+            {
+                Id = "MelvorBase:Farming",
+                Name = "农务",
+                Children = book.Select(recipe => CatalogNode.Leaf(recipe.ActionId, recipe.Name)).ToList(),
+            },
+        };
+        var shown = BuiltinTree.Filter(catalog, book.Select(recipe => recipe.ActionId), book.Where(recipe => recipe.Plot).Select(recipe => recipe.ActionId));
+        var names = shown.Single().Children.Select(node => node.Name).ToList();
+        Assert.Equal(new[] { "糖", "面粉" }, names.OrderBy(name => name, StringComparer.Ordinal).ToArray());
+        var added = PlanEditor.TryAdd(new QueuePlan(), shown, "MelvorBase:Farming>MelvorBase:Flour", new StopSpec { Kind = StopKind.CraftCount, Count = 1 });
+        Assert.True(added.Ok, added.Error);
+        Assert.Equal("MelvorBase:Farming>MelvorBase:Flour", added.Plan!.Items.Single().ActionId);
     }
 
     [Fact]

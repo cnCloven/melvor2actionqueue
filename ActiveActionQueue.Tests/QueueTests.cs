@@ -433,6 +433,44 @@ public sealed class QueueLoopTests
     }
 
     [Fact]
+    public void UnreadablePlan_DoesNotBecomeAnEmptyQueue_ThatRestartsTheCurrentTask()
+    {
+        var loop = new QueueLoop(true);
+        var plan = new QueuePlan
+        {
+            Started = true,
+            Items = { new PlanItem { ActionId = "chaos", Stop = new StopSpec { Kind = StopKind.CraftCount, Count = 1000 } } },
+        };
+        var view = new LoopView { SaveLoaded = true, ProcessAlive = true, CurrentRunning = true };
+        Assert.True(loop.Tick(view, plan).Start);
+
+        var readable = QueueSession.PlanToTick(null);
+        Assert.Null(readable);
+        Assert.Equal(0, plan.Index);
+        Assert.Equal("chaos", plan.Items[0].ActionId);
+    }
+
+    [Fact]
+    public void AppendingATask_DoesNotRestartTheCurrentOne()
+    {
+        var loop = new QueueLoop(true);
+        var plan = new QueuePlan
+        {
+            Started = true,
+            Items = { new PlanItem { ActionId = "chaos", Stop = new StopSpec { Kind = StopKind.CraftCount, Count = 1000 } } },
+        };
+        var view = new LoopView { SaveLoaded = true, ProcessAlive = true, CurrentRunning = true };
+        Assert.True(loop.Tick(view, plan).Start);
+
+        plan.Items.Add(new PlanItem { ActionId = "air", Stop = new StopSpec { Kind = StopKind.CraftCount, Count = 2000 } });
+        var next = loop.Tick(view, plan);
+        Assert.False(next.Start);
+        Assert.False(next.Replace);
+        Assert.False(next.StopCurrent);
+        Assert.Equal(0, plan.Index);
+    }
+
+    [Fact]
     public void StopCurrent_IgnoresThenDisarmsThenStops_AndDoesNotPause()
     {
         var order = new List<string>();
@@ -630,6 +668,42 @@ public sealed class PlanTests
         Assert.False(PlanEditor.TryMove(disk, 0, 1).Ok);
         Assert.False(PlanEditor.TryMove(disk, 1, 1).Ok);
         Assert.False(PlanEditor.TryMove(disk, 2, -1).Ok);
+    }
+
+    [Fact]
+    public void Nudge_SwapsOneRow_AndKeepsTheCurrentTask()
+    {
+        var disk = new QueuePlan
+        {
+            Index = 1,
+            Items =
+            {
+                new PlanItem { ActionId = "a", Stop = new StopSpec() },
+                new PlanItem { ActionId = "b", Stop = new StopSpec() },
+                new PlanItem { ActionId = "c", Stop = new StopSpec() },
+            },
+        };
+        var up = PlanEditor.TryNudge(disk, 1, -1);
+        Assert.True(up.Ok);
+        Assert.Equal(new[] { "b", "a", "c" }, up.Plan!.Items.Select(item => item.ActionId).ToArray());
+        Assert.Equal(0, up.Plan.Index);
+        var down = PlanEditor.TryNudge(disk, 1, 1);
+        Assert.Equal(new[] { "a", "c", "b" }, down.Plan!.Items.Select(item => item.ActionId).ToArray());
+        Assert.Equal(1, down.Plan.Index);
+        var willow = PlanEditor.TryNudge(new QueuePlan
+        {
+            Index = 0,
+            Items =
+            {
+                new PlanItem { ActionId = "current", Stop = new StopSpec() },
+                new PlanItem { ActionId = "willow", Stop = new StopSpec() },
+            },
+        }, 1, -1);
+        Assert.Equal(new[] { "willow", "current" }, willow.Plan!.Items.Select(item => item.ActionId).ToArray());
+        Assert.Equal(0, willow.Plan.Index);
+        Assert.False(PlanEditor.TryNudge(disk, 0, -1).Ok);
+        Assert.False(PlanEditor.TryNudge(disk, 2, 1).Ok);
+        Assert.Equal(new[] { "a", "b", "c" }, disk.Items.Select(item => item.ActionId).ToArray());
     }
 
     [Fact]
@@ -1053,7 +1127,8 @@ public sealed class BoundaryTests
     public void SchedulerSource_DoesNotCallFarmingRanchingOrSell()
     {
         var root = Path.Combine(StartMemberTests.RepoRoot(), "ActiveActionQueue");
-        var text = string.Join("\n", Directory.EnumerateFiles(root, "*.cs").Select(File.ReadAllText));
+        var scheduler = new[] { "QueueLoop.cs", "StopMembers.cs", "StartMembers.cs" };
+        var text = string.Join("\n", scheduler.Select(name => File.ReadAllText(Path.Combine(root, name))));
         Assert.DoesNotContain("SellItem", text, StringComparison.Ordinal);
         Assert.DoesNotContain("Farming", text, StringComparison.Ordinal);
         Assert.DoesNotContain("Ranching", text, StringComparison.Ordinal);

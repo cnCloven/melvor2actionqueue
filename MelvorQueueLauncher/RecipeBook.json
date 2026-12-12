@@ -1355,7 +1355,8 @@
       ],
       "currencies": [],
       "shownName": "\u82F9\u679C\u6811",
-      "shownSkill": "\u519C\u52A1"
+      "shownSkill": "\u519C\u52A1",
+      "plot": true
     },
     {
       "id": "MelvorBase:Archivist",
@@ -1453,7 +1454,8 @@
       ],
       "currencies": [],
       "shownName": "\u7070\u70EC\u6811",
-      "shownSkill": "\u519C\u52A1"
+      "shownSkill": "\u519C\u52A1",
+      "plot": true
     },
     {
       "id": "MelvorBase:AstralCloak",
@@ -2472,7 +2474,8 @@
       ],
       "currencies": [],
       "shownName": "\u9999\u8549\u6811",
-      "shownSkill": "\u519C\u52A1"
+      "shownSkill": "\u519C\u52A1",
+      "plot": true
     },
     {
       "id": "MelvorBase:Bandit",
@@ -2558,7 +2561,8 @@
       ],
       "currencies": [],
       "shownName": "\u5DF4\u4F26\u6258\u5C14\u8349",
-      "shownSkill": "\u519C\u52A1"
+      "shownSkill": "\u519C\u52A1",
+      "plot": true
     },
     {
       "id": "MelvorBase:BasicBait",
@@ -5038,7 +5042,8 @@
       ],
       "currencies": [],
       "shownName": "\u5377\u5FC3\u83DC",
-      "shownSkill": "\u519C\u52A1"
+      "shownSkill": "\u519C\u52A1",
+      "plot": true
     },
     {
       "id": "MelvorBase:CactiFilter",
@@ -5476,7 +5481,8 @@
       ],
       "currencies": [],
       "shownName": "\u80E1\u841D\u535C",
-      "shownSkill": "\u519C\u52A1"
+      "shownSkill": "\u519C\u52A1",
+      "plot": true
     },
     {
       "id": "MelvorBase:CarrotCake",
@@ -5525,7 +5531,8 @@
       ],
       "currencies": [],
       "shownName": "\u82B1\u6930\u83DC",
-      "shownSkill": "\u519C\u52A1"
+      "shownSkill": "\u519C\u52A1",
+      "plot": true
     },
     {
       "id": "MelvorBase:ChainmailBody",
@@ -5709,7 +5716,8 @@
       ],
       "currencies": [],
       "shownName": "\u6D0B\u7518\u83CA",
-      "shownSkill": "\u519C\u52A1"
+      "shownSkill": "\u519C\u52A1",
+      "plot": true
     },
     {
       "id": "MelvorBase:ChaosRune",
@@ -5897,7 +5905,8 @@
       ],
       "currencies": [],
       "shownName": "\u6A31\u6843\u6811",
-      "shownSkill": "\u519C\u52A1"
+      "shownSkill": "\u519C\u52A1",
+      "plot": true
     },
     {
       "id": "MelvorBase:Chicken",
@@ -6204,7 +6213,8 @@
       ],
       "currencies": [],
       "shownName": "\u7164\u70AD\u5806\u80A5",
-      "shownSkill": "\u519C\u52A1"
+      "shownSkill": "\u519C\u52A1",
+      "plot": true
     },
     {
       "id": "MelvorBase:Cod",
@@ -6322,7 +6332,8 @@
       ],
       "currencies": [],
       "shownName": "\u80A5\u6599",
-      "shownSkill": "\u519C\u52A1"
+      "shownSkill": "\u519C\u52A1",
+      "plot": true
     },
     {
       "id": "MelvorBase:CookingPotionP1A",
@@ -6866,7 +6877,8 @@
       ],
       "currencies": [],
       "shownName": "\u7389\u7C73",
-      "shownSkill": "\u519C\u52A1"
+      "shownSkill": "\u519C\u52A1",
+      "plot": true
     },
     {
       "id": "MelvorBase:CraftingPotionP1A",
@@ -11699,7 +11711,8 @@
       ],
       "currencies": [],
       "shownName": "\u5927\u849C",
-      "shownSkill": "\u519C\u52A1"
+      "shownSkill": "\u519C\u52A1",
+      "plot": true
     },
     {
       "id": "MelvorBase:GasMask",
@@ -13269,7 +13282,8 @@
       ],
       "currencies": [],
       "shownName": "\u786C\u6A61\u6811",
-      "shownSkill": "\u519C\u52A1"
+      "shownSkill": "\u519C\u52A1",
+      "plot": true
     },
     {
       "id": "MelvorBase:Harpy2HCrossbow",
@@ -14831,7 +14845,8 @@
       ],
       "currencies": [],
       "shownName": "\u62C9\u514B\u65AF\u8349",
-      "shownSkill": "\u519C\u52A1"
+      "shownSkill": "\u519C\u52A1",
+      "plot": true
     },
     {
       "id": "MelvorBase:Lasagna",
@@ -15204,7 +15219,8 @@
       ],
       "currencies": [],
       "shownName": "\u751F\u83DC",
-      "shownSkill": "\u519C\u52A1"
+      "shownSkill": "\u519C\u52A1",
+      "plot": true
     },
     {
       "id": "MelvorBase:LifebinderPool",
@@ -15667,7 +15683,8 @@
       ],
       "currencies": [],
       "shownName": "\u9B54\u6CD5\u6811",
-      "shownSkill": "\u519C\u52A1"
+      "shownSkill": "\u519C\u52A1",
+      "plot": true
     },
     {
       "id": "MelvorBase:MagicTree",
@@ -15727,7 +15744,8 @@
       ],
       "currencies": [],
       "shownName": "\u6843\u82B1\u5FC3\u6728",
-      "shownSkill": "\u519C\u52A1"
+      "shownSkill": "\u519C\u52A1",
+      "plot": true
     },
     {
       "id": "MelvorBase:MahoganyTree",
@@ -15797,7 +15815,8 @@
       ],
       "currencies": [],
       "shownName": "\u8292\u679C\u6811",
-      "shownSkill": "\u519C\u52A1"
+      "shownSkill": "\u519C\u52A1",
+      "plot": true
     },
     {
       "id": "MelvorBase:MantaRay",
@@ -15841,7 +15860,8 @@
       ],
       "currencies": [],
       "shownName": "\u66FC\u5854\u91CC\u59C6\u8349",
-      "shownSkill": "\u519C\u52A1"
+      "shownSkill": "\u519C\u52A1",
+      "plot": true
     },
     {
       "id": "MelvorBase:MapleBoomerang",
@@ -15950,7 +15970,8 @@
       ],
       "currencies": [],
       "shownName": "\u91D1\u76CF\u82B1",
-      "shownSkill": "\u519C\u52A1"
+      "shownSkill": "\u519C\u52A1",
+      "plot": true
     },
     {
       "id": "MelvorBase:MarketSeedStall",
@@ -18136,7 +18157,8 @@
       ],
       "currencies": [],
       "shownName": "\u65F1\u91D1\u83B2",
-      "shownSkill": "\u519C\u52A1"
+      "shownSkill": "\u519C\u52A1",
+      "plot": true
     },
     {
       "id": "MelvorBase:Nightreed",
@@ -18158,7 +18180,8 @@
       ],
       "currencies": [],
       "shownName": "\u591C\u82A6",
-      "shownSkill": "\u519C\u52A1"
+      "shownSkill": "\u519C\u52A1",
+      "plot": true
     },
     {
       "id": "MelvorBase:NightreedBraid",
@@ -18382,7 +18405,8 @@
       ],
       "currencies": [],
       "shownName": "\u8BFA\u6885\u5C14\u8349",
-      "shownSkill": "\u519C\u52A1"
+      "shownSkill": "\u519C\u52A1",
+      "plot": true
     },
     {
       "id": "MelvorBase:NormalBow",
@@ -18556,7 +18580,8 @@
       ],
       "currencies": [],
       "shownName": "\u6A61\u6811",
-      "shownSkill": "\u519C\u52A1"
+      "shownSkill": "\u519C\u52A1",
+      "plot": true
     },
     {
       "id": "MelvorBase:Onion",
@@ -18578,7 +18603,8 @@
       ],
       "currencies": [],
       "shownName": "\u6D0B\u8471",
-      "shownSkill": "\u519C\u52A1"
+      "shownSkill": "\u519C\u52A1",
+      "plot": true
     },
     {
       "id": "MelvorBase:OrangeCake",
@@ -18627,7 +18653,8 @@
       ],
       "currencies": [],
       "shownName": "\u6A59\u6811",
-      "shownSkill": "\u519C\u52A1"
+      "shownSkill": "\u519C\u52A1",
+      "plot": true
     },
     {
       "id": "MelvorBase:OreStall",
@@ -18665,7 +18692,8 @@
       ],
       "currencies": [],
       "shownName": "\u5965\u514B\u897F\u5229\u59C6\u8349",
-      "shownSkill": "\u519C\u52A1"
+      "shownSkill": "\u519C\u52A1",
+      "plot": true
     },
     {
       "id": "MelvorBase:PalaceBattlemage",
@@ -18751,7 +18779,8 @@
       ],
       "currencies": [],
       "shownName": "\u6843\u6811",
-      "shownSkill": "\u519C\u52A1"
+      "shownSkill": "\u519C\u52A1",
+      "plot": true
     },
     {
       "id": "MelvorBase:PebbleBank",
@@ -18789,7 +18818,8 @@
       ],
       "currencies": [],
       "shownName": "\u6F58\u5229\u5C14\u8349",
-      "shownSkill": "\u519C\u52A1"
+      "shownSkill": "\u519C\u52A1",
+      "plot": true
     },
     {
       "id": "MelvorBase:Perch",
@@ -19036,7 +19066,8 @@
       ],
       "currencies": [],
       "shownName": "\u571F\u8C46",
-      "shownSkill": "\u519C\u52A1"
+      "shownSkill": "\u519C\u52A1",
+      "plot": true
     },
     {
       "id": "MelvorBase:PotionOfRebirth",
@@ -19206,7 +19237,8 @@
       ],
       "currencies": [],
       "shownName": "\u5357\u74DC",
-      "shownSkill": "\u519C\u52A1"
+      "shownSkill": "\u519C\u52A1",
+      "plot": true
     },
     {
       "id": "MelvorBase:PumpkinPie",
@@ -19924,7 +19956,8 @@
       ],
       "currencies": [],
       "shownName": "\u7EA2\u6749\u6811",
-      "shownSkill": "\u519C\u52A1"
+      "shownSkill": "\u519C\u52A1",
+      "plot": true
     },
     {
       "id": "MelvorBase:RefinedMeteoriteAirSceptre",
@@ -20995,7 +21028,8 @@
       ],
       "currencies": [],
       "shownName": "\u8FF7\u8FED\u9999",
-      "shownSkill": "\u519C\u52A1"
+      "shownSkill": "\u519C\u52A1",
+      "plot": true
     },
     {
       "id": "MelvorBase:Ruby",
@@ -23748,7 +23782,8 @@
       ],
       "currencies": [],
       "shownName": "\u6D3B\u8840\u8349",
-      "shownSkill": "\u519C\u52A1"
+      "shownSkill": "\u519C\u52A1",
+      "plot": true
     },
     {
       "id": "MelvorBase:SoulRune",
@@ -23840,7 +23875,8 @@
       ],
       "currencies": [],
       "shownName": "\u9178\u6A21\u8349",
-      "shownSkill": "\u519C\u52A1"
+      "shownSkill": "\u519C\u52A1",
+      "plot": true
     },
     {
       "id": "MelvorBase:SparklingBait",
@@ -24112,7 +24148,8 @@
       ],
       "currencies": [],
       "shownName": "\u65AF\u6CE2\u91CC\u5C14\u8349",
-      "shownSkill": "\u519C\u52A1"
+      "shownSkill": "\u519C\u52A1",
+      "plot": true
     },
     {
       "id": "MelvorBase:SteamRunePack",
@@ -25493,7 +25530,8 @@
       ],
       "currencies": [],
       "shownName": "\u8349\u8393",
-      "shownSkill": "\u519C\u52A1"
+      "shownSkill": "\u519C\u52A1",
+      "plot": true
     },
     {
       "id": "MelvorBase:StrawberryCake",
@@ -26134,7 +26172,8 @@
       ],
       "currencies": [],
       "shownName": "\u7518\u8517",
-      "shownSkill": "\u519C\u52A1"
+      "shownSkill": "\u519C\u52A1",
+      "plot": true
     },
     {
       "id": "MelvorBase:Sulfur",
@@ -26199,7 +26238,8 @@
       ],
       "currencies": [],
       "shownName": "\u5411\u65E5\u8475",
-      "shownSkill": "\u519C\u52A1"
+      "shownSkill": "\u519C\u52A1",
+      "plot": true
     },
     {
       "id": "MelvorBase:SunlitStretch",
@@ -26545,7 +26585,8 @@
       ],
       "currencies": [],
       "shownName": "\u8D85\u7EA7\u80A5\u6599",
-      "shownSkill": "\u519C\u52A1"
+      "shownSkill": "\u519C\u52A1",
+      "plot": true
     },
     {
       "id": "MelvorBase:SuperCookingPotionP1A",
@@ -29006,7 +29047,8 @@
       ],
       "currencies": [],
       "shownName": "\u67DA\u6811",
-      "shownSkill": "\u519C\u52A1"
+      "shownSkill": "\u519C\u52A1",
+      "plot": true
     },
     {
       "id": "MelvorBase:ThievingPotionP1A",
@@ -29405,7 +29447,8 @@
       ],
       "currencies": [],
       "shownName": "\u756A\u8304",
-      "shownSkill": "\u519C\u52A1"
+      "shownSkill": "\u519C\u52A1",
+      "plot": true
     },
     {
       "id": "MelvorBase:Topaz",
@@ -29977,7 +30020,8 @@
       ],
       "currencies": [],
       "shownName": "\u7279\u7EA7\u80A5\u6599",
-      "shownSkill": "\u519C\u52A1"
+      "shownSkill": "\u519C\u52A1",
+      "plot": true
     },
     {
       "id": "MelvorBase:UnpoweredOrb",
@@ -30754,7 +30798,8 @@
       ],
       "currencies": [],
       "shownName": "\u897F\u74DC",
-      "shownSkill": "\u519C\u52A1"
+      "shownSkill": "\u519C\u52A1",
+      "plot": true
     },
     {
       "id": "MelvorBase:WeightedRockNet",
@@ -30840,7 +30885,8 @@
       ],
       "currencies": [],
       "shownName": "\u5C0F\u9EA6",
-      "shownSkill": "\u519C\u52A1"
+      "shownSkill": "\u519C\u52A1",
+      "plot": true
     },
     {
       "id": "MelvorBase:WhiteLily",
@@ -30862,7 +30908,8 @@
       ],
       "currencies": [],
       "shownName": "\u767D\u767E\u5408",
-      "shownSkill": "\u519C\u52A1"
+      "shownSkill": "\u519C\u52A1",
+      "plot": true
     },
     {
       "id": "MelvorBase:WildebeastClaws",
@@ -31101,7 +31148,8 @@
       ],
       "currencies": [],
       "shownName": "\u67F3\u6811",
-      "shownSkill": "\u519C\u52A1"
+      "shownSkill": "\u519C\u52A1",
+      "plot": true
     },
     {
       "id": "MelvorBase:WindsweptShores",
@@ -31450,7 +31498,8 @@
       ],
       "currencies": [],
       "shownName": "\u7D2B\u886B\u6811",
-      "shownSkill": "\u519C\u52A1"
+      "shownSkill": "\u519C\u52A1",
+      "plot": true
     }
   ]
 }

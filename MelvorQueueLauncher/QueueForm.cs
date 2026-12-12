@@ -8,7 +8,9 @@ internal sealed class QueueForm : UserControl
     private const int MaxLevels = 5;
     private const int RailWidth = 300;
     private const int PathColumn = 1;
-    private const int DeleteColumn = 4;
+    private const int UpColumn = 4;
+    private const int DownColumn = 5;
+    private const int DeleteColumn = 6;
     private const string BlueprintFilter = "任务蓝图 (*.json)|*.json";
     private static readonly Color Ink = Color.FromArgb(22, 24, 29);
     private static readonly Color Paper = Color.FromArgb(30, 33, 40);
@@ -129,15 +131,9 @@ internal sealed class QueueForm : UserControl
         _grid.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = "技能+子层级", Width = 240, MinimumWidth = 80, AutoSizeMode = DataGridViewAutoSizeColumnMode.None, DefaultCellStyle = new DataGridViewCellStyle { Font = UiFont } });
         _grid.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = "停止条件", Width = 160, MinimumWidth = 72, AutoSizeMode = DataGridViewAutoSizeColumnMode.None });
         _grid.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = "状态", Width = 72, MinimumWidth = 48, AutoSizeMode = DataGridViewAutoSizeColumnMode.None });
-        _grid.Columns.Add(new DataGridViewButtonColumn
-        {
-            HeaderText = "",
-            Width = 40,
-            MinimumWidth = 32,
-            AutoSizeMode = DataGridViewAutoSizeColumnMode.None,
-            FlatStyle = FlatStyle.Flat,
-            DefaultCellStyle = new DataGridViewCellStyle { BackColor = Paper, ForeColor = InkText, SelectionBackColor = Paper, SelectionForeColor = InkText },
-        });
+        _grid.Columns.Add(ArrowColumn(36));
+        _grid.Columns.Add(ArrowColumn(36));
+        _grid.Columns.Add(ArrowColumn(40));
         PaintGrid();
         _meterText.Font = MonoFont;
         _meterText.ForeColor = InkText;
@@ -433,7 +429,7 @@ internal sealed class QueueForm : UserControl
         if (_catalog == null)
             return;
         var skills = _builtinMode
-            ? BuiltinTree.Filter(_catalog, _book.Select(recipe => recipe.ActionId))
+            ? BuiltinTree.Filter(_catalog, _book.Select(recipe => recipe.ActionId), _book.Where(recipe => recipe.Plot).Select(recipe => recipe.ActionId))
             : CatalogSort.ByLevel(_catalog).ToList();
         foreach (var skill in skills)
             AddItem(_levels[0], skill);
@@ -783,6 +779,8 @@ internal sealed class QueueForm : UserControl
             var path = CombatPath.Find(_catalog, item) ?? CatalogPath.Find(_catalog, item.ActionId) ?? item.ActionId;
             var rowIndex = _grid.Rows.Add((i + 1).ToString(), path, BuiltinPicker.StopText(_book, item.Stop), mark);
             var row = _grid.Rows[rowIndex];
+            row.Cells[UpColumn].Value = i > 0 ? "↑" : "";
+            row.Cells[DownColumn].Value = i < plan.Items.Count - 1 ? "↓" : "";
             row.Cells[DeleteColumn].Value = "✕";
             var back = mark switch
             {
@@ -874,7 +872,7 @@ internal sealed class QueueForm : UserControl
         var label = ProgressMath.PercentLabel(_shownProgress);
         var text = _shownProgress.Done + "/" + _shownProgress.Target + "  " + label;
         var measured = TextRenderer.MeasureText(text, MonoFont, Size.Empty, TextFormatFlags.NoPadding);
-        var delete = _grid.Columns.Count > DeleteColumn ? _grid.GetColumnDisplayRectangle(DeleteColumn, true) : Rectangle.Empty;
+        var delete = _grid.Columns.Count > UpColumn ? _grid.GetColumnDisplayRectangle(UpColumn, true) : Rectangle.Empty;
         var right = delete.Width > 0 ? Math.Min(row.Right, delete.Left) : row.Right;
         right = Math.Min(right, _grid.ClientSize.Width);
         var textWidth = measured.Width + 8;
@@ -1233,6 +1231,35 @@ internal sealed class QueueForm : UserControl
         Reload(true);
     }
 
+    private static DataGridViewButtonColumn ArrowColumn(int width) => new()
+    {
+        HeaderText = "",
+        Width = width,
+        MinimumWidth = 28,
+        AutoSizeMode = DataGridViewAutoSizeColumnMode.None,
+        FlatStyle = FlatStyle.Flat,
+        DefaultCellStyle = new DataGridViewCellStyle { BackColor = Paper, ForeColor = InkText, SelectionBackColor = Paper, SelectionForeColor = InkText, Alignment = DataGridViewContentAlignment.MiddleCenter },
+    };
+
+    private void NudgeRow(int index, int delta)
+    {
+        var mark = _grid.Rows[index].Cells[delta < 0 ? UpColumn : DownColumn].Value as string;
+        if (mark is not ("↑" or "↓"))
+            return;
+        var plan = ReadPlan();
+        if (plan == null || !_location.IsUnique || _location.ModDirectory == null)
+            return;
+        var edited = PlanEditor.TryNudge(plan, index, delta);
+        if (!edited.Ok || edited.Plan == null)
+        {
+            SetDetail(edited.Error ?? "不能移动");
+            return;
+        }
+
+        PlanStore.Write(Path.Combine(_location.ModDirectory, "plans.json"), edited.Plan);
+        Reload(true);
+    }
+
     private void OnGridMouseDown(object? sender, MouseEventArgs e)
     {
         var hit = _grid.HitTest(e.X, e.Y);
@@ -1242,7 +1269,14 @@ internal sealed class QueueForm : UserControl
 
     private void OnGridCellClick(object? sender, DataGridViewCellEventArgs e)
     {
-        if (e.RowIndex < 0 || e.ColumnIndex != DeleteColumn)
+        if (e.RowIndex < 0)
+            return;
+        if (e.ColumnIndex == UpColumn || e.ColumnIndex == DownColumn)
+        {
+            NudgeRow(e.RowIndex, e.ColumnIndex == UpColumn ? -1 : 1);
+            return;
+        }
+        if (e.ColumnIndex != DeleteColumn)
             return;
         if (!string.Equals(_grid.Rows[e.RowIndex].Cells[e.ColumnIndex].Value as string, "✕", StringComparison.Ordinal))
             return;

@@ -149,6 +149,7 @@ static RecipeDef ReadRecipe(
         Batch = batch,
         Inputs = Costs(entry, "Items", "Item", items),
         Currencies = Costs(entry, "Currencies", "Currency", items),
+        Plot = section == "FarmingRecipe",
     };
 }
 

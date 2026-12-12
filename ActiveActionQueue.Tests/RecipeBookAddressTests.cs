@@ -32,6 +32,14 @@ public class RecipeBookAddressTests
         var coal = book.Recipes.Single(recipe => recipe.Id == "MelvorBase:Coal");
         Assert.Equal("MelvorBase:Coal", coal.ProductId);
 
+        Assert.True(book.Recipes.Single(recipe => recipe.SkillId == "MelvorBase:Farming" && recipe.Id == "MelvorBase:Potato").Plot);
+        Assert.True(book.Recipes.Single(recipe => recipe.SkillId == "MelvorBase:Farming" && recipe.Id == "MelvorBase:PenrilHerb").Plot);
+        Assert.True(book.Recipes.Single(recipe => recipe.SkillId == "MelvorBase:Farming" && recipe.Id == "MelvorBase:OakTree").Plot);
+        Assert.False(book.Recipes.Single(recipe => recipe.Id == "MelvorBase:Flour").Plot);
+        Assert.False(book.Recipes.Single(recipe => recipe.Id == "MelvorBase:Sugar").Plot);
+        foreach (var grain in new[] { "BasicGrain", "QualityGrain", "HighQualityGrain", "FineGrain" })
+            Assert.False(book.Recipes.Single(recipe => recipe.Id == "MelvorBase:" + grain).Plot);
+
         var oaks = book.Recipes.Where(recipe => recipe.Id == "MelvorBase:OakTree").ToList();
         Assert.Equal(2, oaks.Count);
         Assert.Equal(

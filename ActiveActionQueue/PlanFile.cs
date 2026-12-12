@@ -126,6 +126,13 @@ public static class JsonPlan
         Converters = { new JsonStringEnumConverter(JsonNamingPolicy.CamelCase) },
     };
 
+    public static T? Read<T>(string path)
+    {
+        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        using var reader = new StreamReader(stream);
+        return JsonSerializer.Deserialize<T>(reader.ReadToEnd(), Options);
+    }
+
     public static void WriteAtomic(string path, string json)
     {
         var directory = Path.GetDirectoryName(path);
@@ -220,6 +227,24 @@ public static class PlanEditor
 
     internal static bool ContainsLeaf(IReadOnlyList<CatalogNode> nodes, string id)
         => CatalogPath.Find(nodes, id) != null;
+
+    public static EditResult TryNudge(QueuePlan disk, int index, int delta)
+    {
+        var target = index + delta;
+        if (delta is not (-1 or 1) || index < 0 || target < 0 || index >= disk.Items.Count || target >= disk.Items.Count)
+            return EditResult.Fail("到头了");
+        var next = disk.Copy();
+        var current = disk.Index;
+        (next.Items[index], next.Items[target]) = (next.Items[target], next.Items[index]);
+        var unstartedTookCurrent = (index > current && target == current) || (index == current && target > current);
+        if (unstartedTookCurrent)
+            next.Index = Math.Min(index, target);
+        else if (current == index)
+            next.Index = target;
+        else if (current == target)
+            next.Index = index;
+        return EditResult.Done(next);
+    }
 
     public static EditResult TryMove(QueuePlan disk, int index, int delta)
     {

@@ -11,6 +11,9 @@ internal sealed class MainForm : Form
     private static readonly TimeSpan SteamHandoffGrace = TimeSpan.FromSeconds(30);
 
     private readonly QueueForm _queue;
+    private readonly FarmPage _farm;
+    private readonly Button _queueTab = new() { Text = "队列", AutoSize = true };
+    private readonly Button _farmTab = new() { Text = "农务", AutoSize = true };
     private readonly System.Windows.Forms.Timer _watch = new() { Interval = 500 };
     private Process? _game;
     private string? _processName;
@@ -18,6 +21,9 @@ internal sealed class MainForm : Form
     private DateTime? _goneSinceUtc;
     private bool _notedGone;
     private int _mirrorTick;
+    private bool _modReady;
+    private int _modRetryIn;
+    private const string ModHeld = "关掉游戏再从启动器打开，队列模组才能换上";
 
     internal MainForm()
     {
@@ -34,7 +40,29 @@ internal sealed class MainForm : Form
         _queue = new QueueForm(located) { Dock = DockStyle.Fill };
         _queue.StatusText = "启动器已运行";
         _queue.GameRunningProvider = GameIsRunning;
+        _farm = new FarmPage(located) { Dock = DockStyle.Fill, Visible = false };
+        var tabs = new FlowLayoutPanel
+        {
+            Dock = DockStyle.Top,
+            AutoSize = true,
+            FlowDirection = FlowDirection.LeftToRight,
+            WrapContents = false,
+            BackColor = Color.FromArgb(22, 24, 29),
+        };
+        foreach (var tab in new[] { _queueTab, _farmTab })
+        {
+            tab.FlatStyle = FlatStyle.Flat;
+            tab.BackColor = Color.FromArgb(30, 33, 40);
+            tab.ForeColor = Color.FromArgb(230, 232, 238);
+            tab.UseVisualStyleBackColor = false;
+            tab.FlatAppearance.BorderColor = Color.FromArgb(42, 46, 55);
+            tabs.Controls.Add(tab);
+        }
+        _queueTab.Click += (_, _) => ShowPage(false);
+        _farmTab.Click += (_, _) => ShowPage(true);
         Controls.Add(_queue);
+        Controls.Add(_farm);
+        Controls.Add(tabs);
         _watch.Tick += WatchGame;
     }
 
@@ -49,6 +77,17 @@ internal sealed class MainForm : Form
 
     [DllImport("dwmapi.dll")]
     private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
+
+    internal void ShowPage(bool farm)
+    {
+        _farm.Visible = farm;
+        _queue.Visible = !farm;
+        _farm.BringToFront();
+        if (!farm)
+            _queue.BringToFront();
+        if (farm)
+            _farm.RefreshPlots();
+    }
 
     protected override void OnShown(EventArgs e)
     {
@@ -72,8 +111,9 @@ internal sealed class MainForm : Form
         var hadLoader = LoaderInstall.IsReady(_gameDir!);
         if (FindRunningGame() != null)
         {
-            if (!InstallMod(_gameDir!))
-                _queue.StatusText = LoaderInstall.IsReady(_gameDir!) ? "安装队列 mod 失败" : LoaderInstall.MissingReason;
+            _modReady = InstallMod(_gameDir!);
+            if (!_modReady)
+                ModNotReady(LoaderInstall.IsReady(_gameDir!) ? ModHeld : LoaderInstall.MissingReason);
             else if (!hadLoader)
                 _queue.StatusText = "加载器刚装上，关掉游戏再从启动器打开";
             else
@@ -90,11 +130,10 @@ internal sealed class MainForm : Form
             return;
         }
 
-        if (!InstallMod(_gameDir!))
+        _modReady = InstallMod(_gameDir!);
+        if (!_modReady)
         {
-            _queue.StatusText = LoaderInstall.IsReady(_gameDir!)
-                ? "安装队列 mod 失败，仍尝试启动游戏…"
-                : LoaderInstall.MissingReason;
+            ModNotReady(LoaderInstall.IsReady(_gameDir!) ? ModHeld : LoaderInstall.MissingReason);
             if (!LoaderInstall.IsReady(_gameDir!))
                 return;
         }
@@ -160,6 +199,13 @@ internal sealed class MainForm : Form
             RunLog.Line("安装模组失败 " + ex.GetType().Name + " " + ex.Message);
             return false;
         }
+    }
+
+    private void ModNotReady(string reason)
+    {
+        _modReady = false;
+        _queue.StatusText = reason;
+        _farm.Blocked(reason);
     }
 
     private static bool EnsureLoader(string gameDir)
@@ -250,7 +296,7 @@ internal sealed class MainForm : Form
                 _game = running;
                 RunLog.Line("游戏进程出现 pid=" + TryGetId(running) + " 内存MB=" + WorkingMegabytes(running));
                 RunLog.MirrorMod(_gameDir);
-                _queue.StatusText = "游戏运行中";
+                _queue.StatusText = _modReady ? "游戏运行中" : ModHeld;
             }
 
             if (++_mirrorTick >= 30)
@@ -260,6 +306,16 @@ internal sealed class MainForm : Form
             }
 
             return;
+        }
+
+        if (!_modReady && _gameDir != null && _modRetryIn-- <= 0)
+        {
+            _modRetryIn = 20;
+            if (_modReady = InstallMod(_gameDir))
+            {
+                _farm.Blocked(null);
+                _queue.StatusText = "队列模组已换上，从启动器打开游戏";
+            }
         }
 
         // 换进程的空窗不要写成已退出，监视也不要停，晚出现的进程还得接上。

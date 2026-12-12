@@ -13,6 +13,11 @@ internal static class Program
             Environment.Exit(LayoutCheck.Run());
             return;
         }
+        if (args.Contains("--farm-page-check"))
+        {
+            Environment.Exit(FarmPageCheck.Run());
+            return;
+        }
 
         Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
         Application.ThreadException += (_, e) => RunLog.Line("界面线程异常 " + e.Exception);

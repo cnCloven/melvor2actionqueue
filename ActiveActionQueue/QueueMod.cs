@@ -229,7 +229,9 @@ sealed class QueueSession
 
         var planPath = Path.Combine(_directory, "plans.json");
         var stamp = File.Exists(planPath) ? File.GetLastWriteTimeUtc(planPath) : DateTime.MinValue;
-        var plan = PlanStore.Read(planPath) ?? new QueuePlan();
+        var plan = PlanToTick(PlanStore.Read(planPath));
+        if (plan == null)
+            return;
         if (_armingId != null && game != null && LiveWorld.CurrentRunning(game, _armingId))
         {
             _armingId = null;
@@ -326,6 +328,17 @@ sealed class QueueSession
         {
             var skills = LiveWorld.ListSkills(game);
             CatalogStore.Write(Path.Combine(_directory, "catalog.json"), skills);
+            FarmWatch.WriteCatalog(game, Path.Combine(_directory, "farm-catalog.json"));
+        }
+
+        if (game != null && _frame % 300 == 0)
+            FarmWatch.Tend(game, FarmFiles.ReadChoices(Path.Combine(_directory, "farm-choices.json")), _log.Line);
+
+        if (FarmWatch.IsPlot(CurrentId(plan), Path.Combine(_directory, "farm-catalog.json")) && outcome.Start)
+        {
+            outcome.Start = false;
+            plan.Paused = true;
+            _log.Line("农务已改到田地页，队列暂停");
         }
 
         if (!_clearedStaleProgress)
@@ -446,6 +459,9 @@ sealed class QueueSession
 
     internal static bool IsTransientIo(Exception ex)
         => ex is IOException or UnauthorizedAccessException;
+
+    internal static QueuePlan? PlanToTick(QueuePlan? read)
+        => read;
 
     static PlanItem? CombatItem(QueuePlan plan)
     {
