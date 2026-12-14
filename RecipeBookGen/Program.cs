@@ -9,6 +9,9 @@ var exePath = args.Length > 0
 var outPath = args.Length > 1
     ? args[1]
     : Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "MelvorQueueLauncher", "RecipeBook.json"));
+var enclosurePath = args.Length > 2
+    ? args[2]
+    : Path.Combine(Path.GetDirectoryName(outPath)!, "Enclosures.json");
 
 if (!File.Exists(exePath))
 {
@@ -42,9 +45,20 @@ foreach (var section in new[]
 recipes.Sort((left, right) => string.Compare(left.Id, right.Id, StringComparison.Ordinal));
 var book = new RecipeBookFile { Build = "27079290", Recipes = recipes };
 Directory.CreateDirectory(Path.GetDirectoryName(outPath)!);
-File.WriteAllText(outPath, JsonSerializer.Serialize(book, JsonPlan.Options));
+File.WriteAllText(outPath, Serialize(book));
+var enclosures = EnclosureBook.FromObjects(objects, english => Lookup(chinese, english, english), ItemLabels(objects, chinese));
+enclosures.Build = book.Build;
+Directory.CreateDirectory(Path.GetDirectoryName(enclosurePath)!);
+File.WriteAllText(enclosurePath, Serialize(enclosures));
 Console.WriteLine("写出 " + recipes.Count + " 条到 " + outPath);
+Console.WriteLine("写出 " + enclosures.Tiers.Count + " 级围栏到 " + enclosurePath);
 return 0;
+
+static string Serialize(object value)
+{
+    var json = JsonSerializer.Serialize(value, JsonPlan.Options);
+    return json.Replace("\\u003E", ">", StringComparison.Ordinal).Replace("\\u003C", "<", StringComparison.Ordinal);
+}
 
 static string SlicePackage(byte[] bytes)
 {
@@ -91,6 +105,25 @@ static Dictionary<string, string> ChineseNames(byte[] bytes)
 static bool HasHan(string text) => text.Any(ch => ch >= 0x4E00 && ch <= 0x9FFF);
 
 static string Unquote(string text) => text.Replace("\\\"", "\"", StringComparison.Ordinal).Replace("\\n", "\n", StringComparison.Ordinal);
+
+static Func<string, string> ItemLabels(JsonElement objects, Dictionary<string, string> chinese)
+{
+    var names = new Dictionary<string, string>(StringComparer.Ordinal);
+    foreach (var section in new[] { "Item", "Currency" })
+    {
+        if (!objects.TryGetProperty(section, out var list) || list.ValueKind != JsonValueKind.Array)
+            continue;
+        foreach (var entry in list.EnumerateArray())
+        {
+            if (!entry.TryGetProperty("Id", out var idValue))
+                continue;
+            var id = FullId(idValue.GetString() ?? "");
+            var english = Display(entry);
+            names[id] = Lookup(chinese, english, english.Length > 0 ? english : id);
+        }
+    }
+    return id => names.TryGetValue(id, out var name) ? name : id;
+}
 
 static Dictionary<string, string> ItemNames(JsonElement objects, Dictionary<string, string> chinese)
 {

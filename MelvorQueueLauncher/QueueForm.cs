@@ -48,13 +48,17 @@ internal sealed class QueueForm : UserControl
     private readonly RadioButton _foreverRadio = new() { Text = "无限" };
     private readonly Button _add = new() { Text = "添加" };
     private readonly CheckBox _builtinToggle = new() { Text = "内置配方", AutoSize = true };
+    private readonly CheckBox _enclosureToggle = new() { Text = "围栏", AutoSize = true };
+    private readonly Label _enclosureNote = new() { AutoSize = false, Dock = DockStyle.Fill, Visible = false };
     private readonly RadioButton _totalRadio = new() { Text = "总数量" };
     private readonly TextBox _totalInput = new();
     private readonly RadioButton _gradeRadio = new() { Text = "总等级" };
     private readonly TextBox _gradeInput = new();
     private readonly RadioButton _openRadio = new() { Text = "无限" };
     private readonly List<RecipeDef> _book;
+    private readonly List<EnclosureTier> _enclosures;
     private bool _builtinMode;
+    private bool _enclosureMode;
     private readonly Button _start = new() { Text = "开始", AutoSize = true };
     private readonly Button _clear = new() { Text = "清除队列", AutoSize = true };
     private readonly Button _saveBlueprint = new() { Text = "保存蓝图", AutoSize = true, Enabled = false };
@@ -113,6 +117,7 @@ internal sealed class QueueForm : UserControl
     {
         _location = location;
         _book = LoadBook();
+        _enclosures = LoadEnclosures();
         Font = UiFont;
         BackColor = Ink;
         ForeColor = InkText;
@@ -179,6 +184,10 @@ internal sealed class QueueForm : UserControl
         _endBox.Controls.Add(_materialGroup, 0, 1);
         _endBox.Controls.Add(_builtinGroup, 0, 1);
         _endBox.Controls.Add(_combatGroup, 0, 1);
+        _enclosureNote.ForeColor = InkText;
+        _enclosureNote.BackColor = Ink;
+        _enclosureNote.Margin = new Padding(0, 2, 0, 2);
+        _endBox.Controls.Add(_enclosureNote, 0, 1);
         _add.Dock = DockStyle.Fill;
         _add.Margin = new Padding(0);
         _endBox.Controls.Add(_add, 0, 2);
@@ -226,8 +235,10 @@ internal sealed class QueueForm : UserControl
             Margin = new Padding(0),
             Padding = new Padding(0, 0, 0, 4),
         };
-        _builtinToggle.Margin = new Padding(0);
+        _builtinToggle.Margin = new Padding(0, 0, 12, 0);
+        _enclosureToggle.Margin = new Padding(0);
         modeBar.Controls.Add(_builtinToggle);
+        modeBar.Controls.Add(_enclosureToggle);
         var rail = new Panel { Dock = DockStyle.Right, Width = RailWidth, BackColor = Ink, AutoScroll = true };
         rail.Controls.Add(_endBox);
         rail.Controls.Add(_editor);
@@ -257,8 +268,27 @@ internal sealed class QueueForm : UserControl
 
         _builtinToggle.CheckedChanged += (_, _) =>
         {
-            if (!_suppressEvents)
-                SetBuiltinMode(_builtinToggle.Checked);
+            if (_suppressEvents)
+                return;
+            if (_builtinToggle.Checked && _enclosureToggle.Checked)
+            {
+                _suppressEvents = true;
+                _enclosureToggle.Checked = false;
+                _suppressEvents = false;
+            }
+            SetMode(_builtinToggle.Checked, false);
+        };
+        _enclosureToggle.CheckedChanged += (_, _) =>
+        {
+            if (_suppressEvents)
+                return;
+            if (_enclosureToggle.Checked && _builtinToggle.Checked)
+            {
+                _suppressEvents = true;
+                _builtinToggle.Checked = false;
+                _suppressEvents = false;
+            }
+            SetMode(false, _enclosureToggle.Checked);
         };
         _add.Click += (_, _) => AddSelected();
         _start.Click += (_, _) => StartQueue();
@@ -315,10 +345,17 @@ internal sealed class QueueForm : UserControl
         FitOptionRows(_builtinGroup);
         var endLabel = _endBox.GetControlFromPosition(0, 0);
         _endBox.RowStyles[0] = new RowStyle(SizeType.Absolute, Math.Max(1, endLabel?.PreferredSize.Height ?? line));
-        var group = _builtinGroup.Visible ? _builtinGroup : _infiniteGroup.Visible ? _infiniteGroup : _materialGroup;
+        var group = _enclosureMode ? null : _builtinGroup.Visible ? _builtinGroup : _combatGroup.Visible ? _combatGroup : _infiniteGroup.Visible ? _infiniteGroup : _materialGroup;
         var options = 0;
-        for (var i = 0; i < group.RowStyles.Count; i++)
-            options += (int)Math.Ceiling(group.RowStyles[i].Height);
+        if (group != null)
+        {
+            for (var i = 0; i < group.RowStyles.Count; i++)
+                options += (int)Math.Ceiling(group.RowStyles[i].Height);
+        }
+        else if (_enclosureNote.Visible)
+        {
+            options = Math.Max(_enclosureNote.PreferredSize.Height, _enclosureNote.Font.Height);
+        }
         _endBox.RowStyles[1] = new RowStyle(SizeType.Absolute, Math.Max(1, options));
         _endBox.RowStyles[2] = new RowStyle(SizeType.Absolute, Math.Max(1, _add.PreferredSize.Height + _add.Margin.Vertical));
     }
@@ -389,6 +426,8 @@ internal sealed class QueueForm : UserControl
         _combatGroup.BackColor = Ink;
         _builtinToggle.BackColor = Ink;
         _builtinToggle.ForeColor = InkText;
+        _enclosureToggle.BackColor = Ink;
+        _enclosureToggle.ForeColor = InkText;
         foreach (var button in new[] { _start, _clear, _saveBlueprint, _loadBlueprint, _add })
         {
             button.FlatStyle = FlatStyle.Flat;
@@ -401,11 +440,12 @@ internal sealed class QueueForm : UserControl
 
     }
 
-    private void SetBuiltinMode(bool on)
+    private void SetMode(bool builtin, bool enclosure)
     {
-        if (_builtinMode == on)
+        if (_builtinMode == builtin && _enclosureMode == enclosure)
             return;
-        _builtinMode = on;
+        _builtinMode = builtin;
+        _enclosureMode = enclosure;
         _suppressEvents = true;
         try
         {
@@ -426,6 +466,12 @@ internal sealed class QueueForm : UserControl
     {
         for (var i = 0; i < MaxLevels; i++)
             ClearItems(_levels[i]);
+        if (_enclosureMode)
+        {
+            foreach (var chain in EnclosurePicker.Chains(_enclosures))
+                AddItem(_levels[0], chain);
+            return;
+        }
         if (_catalog == null)
             return;
         var skills = _builtinMode
@@ -500,6 +546,24 @@ internal sealed class QueueForm : UserControl
     {
         var skillSelectedNow = IsSkillSelected();
         var infiniteNow = skillSelectedNow && IsInfiniteSkillSelected();
+        if (_enclosureMode)
+        {
+            if (!_endBox.Visible)
+                _endBox.Visible = true;
+            _infiniteGroup.Visible = false;
+            _materialGroup.Visible = false;
+            _builtinGroup.Visible = false;
+            _combatGroup.Visible = false;
+            _enclosureNote.Visible = true;
+            _enclosureNote.Text = EnclosureNote();
+            _stopShown = "enclosure";
+            _skillIsInfinite = null;
+            UpdateInputs();
+            ApplyEnabled();
+            return;
+        }
+
+        _enclosureNote.Visible = false;
         if (!skillSelectedNow)
         {
             if (_endBox.Visible)
@@ -692,7 +756,8 @@ internal sealed class QueueForm : UserControl
         var node = SelectedNode(level);
         if (node == null || node.IsLeaf || level + 1 >= MaxLevels)
             return;
-        foreach (var child in CatalogSort.ByLevel(node.Children))
+        var children = _enclosureMode ? node.Children : CatalogSort.ByLevel(node.Children);
+        foreach (var child in children)
             AddItem(_levels[level + 1], child);
     }
 
@@ -740,7 +805,9 @@ internal sealed class QueueForm : UserControl
         var selections = new CatalogNode?[MaxLevels];
         for (var i = 0; i < MaxLevels; i++)
             selections[i] = OptionAt(_levels[i])?.Node;
-        var labels = CombatEditor.LevelLabels(selections[0]?.Id);
+        var labels = _enclosureMode
+            ? new[] { "围栏", "级别", "", "", "" }
+            : CombatEditor.LevelLabels(selections[0]?.Id);
         for (var i = 0; i < MaxLevels; i++)
             _levelLabels[i].Text = labels[i];
         var state = CascadeState.Compute(_catalog, selections);
@@ -1006,7 +1073,8 @@ internal sealed class QueueForm : UserControl
     {
         var gameDir = _location.ExePath == null ? null : Path.GetDirectoryName(_location.ExePath);
         var loaderReady = gameDir != null && LoaderInstall.IsReady(gameDir);
-        var state = QueueUiState.Create(_location, _catalog != null, SelectedLeaf() != null && EndConditionFilled(), false, loaderReady);
+        var addReady = _enclosureMode ? EnclosureReady() : SelectedLeaf() != null && EndConditionFilled();
+        var state = QueueUiState.Create(_location, _enclosureMode || _catalog != null, addReady, false, loaderReady);
         _add.Enabled = state.AddEnabled;
         _loadBlueprint.Enabled = _catalog != null && loaderReady;
         if (!string.IsNullOrEmpty(state.Reason))
@@ -1033,6 +1101,31 @@ internal sealed class QueueForm : UserControl
         var text = File.ReadAllText(path).Trim();
         if (text.Length > 0)
             SetDetail(text);
+    }
+
+    private string EnclosureNote()
+    {
+        var tier = SelectedEnclosure();
+        if (tier == null)
+            return "";
+        return EnclosurePicker.Explain(EnclosureWood.Plan(_book, tier), _book);
+    }
+
+    private EnclosureTier? SelectedEnclosure()
+    {
+        if (!_enclosureMode)
+            return null;
+        var id = SelectedNode(1)?.Id;
+        return id == null ? null : _enclosures.FirstOrDefault(tier => tier.Id == id);
+    }
+
+    private bool EnclosureReady()
+    {
+        var tier = SelectedEnclosure();
+        if (tier == null || _catalog == null)
+            return false;
+        var planned = EnclosureWood.Plan(_book, tier);
+        return planned.Ok && planned.Tasks.All(task => PlanEditor.ContainsLeaf(_catalog, task.ActionId));
     }
 
     private bool EndConditionFilled()
@@ -1066,6 +1159,21 @@ internal sealed class QueueForm : UserControl
         return false;
     }
 
+    private static List<EnclosureTier> LoadEnclosures()
+    {
+        var path = Path.Combine(AppContext.BaseDirectory, "Enclosures.json");
+        if (!File.Exists(path))
+            return new List<EnclosureTier>();
+        try
+        {
+            return EnclosureBook.Read(path).Tiers;
+        }
+        catch (Exception)
+        {
+            return new List<EnclosureTier>();
+        }
+    }
+
     private static List<RecipeDef> LoadBook()
     {
         var path = Path.Combine(AppContext.BaseDirectory, "RecipeBook.json");
@@ -1084,8 +1192,29 @@ internal sealed class QueueForm : UserControl
     private void AddSelected()
     {
         var plan = ReadPlan();
+        if (plan == null || _location.ModDirectory == null)
+            return;
+        if (_enclosureMode)
+        {
+            var tier = SelectedEnclosure();
+            if (tier == null || _catalog == null)
+                return;
+            var planned = EnclosureWood.Plan(_book, tier);
+            var enclosureEdit = EnclosureApply.TryAdd(plan, _catalog, _book, tier);
+            if (!enclosureEdit.Ok || enclosureEdit.Plan == null)
+            {
+                SetDetail(enclosureEdit.Error ?? "不能添加");
+                return;
+            }
+
+            _detail = "";
+            PlanStore.Write(Path.Combine(_location.ModDirectory, "plans.json"), enclosureEdit.Plan);
+            Reload(true);
+            return;
+        }
+
         var leaf = SelectedLeaf();
-        if (plan == null || _catalog == null || leaf == null || _location.ModDirectory == null)
+        if (_catalog == null || leaf == null)
             return;
         EditResult edited;
         if (_builtinMode)

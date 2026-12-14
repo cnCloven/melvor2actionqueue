@@ -225,7 +225,7 @@ public static class PlanEditor
         return EditResult.Done(next);
     }
 
-    internal static bool ContainsLeaf(IReadOnlyList<CatalogNode> nodes, string id)
+    public static bool ContainsLeaf(IReadOnlyList<CatalogNode> nodes, string id)
         => CatalogPath.Find(nodes, id) != null;
 
     public static EditResult TryNudge(QueuePlan disk, int index, int delta)

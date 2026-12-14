@@ -9,8 +9,13 @@ internal static class LayoutCheck
         var root = Directory.CreateTempSubdirectory("melvor-layout");
         var bookPath = Path.Combine(AppContext.BaseDirectory, "RecipeBook.json");
         var previousBook = File.Exists(bookPath) ? File.ReadAllText(bookPath) : null;
+        var enclosurePath = Path.Combine(AppContext.BaseDirectory, "Enclosures.json");
+        var previousEnclosures = File.Exists(enclosurePath) ? File.ReadAllText(enclosurePath) : null;
         File.WriteAllText(bookPath, """
-            {"build":"layout","recipes":[{"id":"MelvorBase:ArrowShaft","actionId":"MelvorBase:ArrowShaft","skillId":"MelvorBase:Fletching","skillName":"弓匠","name":"箭杆","fixed":true,"batch":20},{"id":"missing","actionId":"missing-action","name":"不在目录"}]}
+            {"build":"layout","recipes":[{"id":"MelvorBase:ArrowShaft","actionId":"MelvorBase:ArrowShaft","skillId":"MelvorBase:Fletching","skillName":"弓匠","name":"箭杆","fixed":true,"batch":20},{"id":"missing","actionId":"missing-action","name":"不在目录"},{"id":"MelvorBase:OakTree","actionId":"MelvorBase:Woodcutting>MelvorBase:OakTree","skillId":"MelvorBase:Woodcutting","name":"橡树","fixed":true,"productId":"MelvorBase:OakLog","batch":1,"plot":true},{"id":"MelvorBase:MapleTree","actionId":"MelvorBase:Woodcutting>MelvorBase:MapleTree","skillId":"MelvorBase:Woodcutting","name":"枫树","fixed":true,"productId":"MelvorBase:MapleLog","batch":1,"plot":true}]}
+            """);
+        File.WriteAllText(enclosurePath, """
+            {"build":"layout","tiers":[{"id":"MelvorBase:ChickenCoopI","name":"鸡舍 I","level":5,"upgradesTo":"MelvorBase:ChickenCoopII","costs":[{"itemId":"MelvorBase:NormalLog","name":"普通原木","quantity":250}]},{"id":"MelvorBase:ChickenCoopII","name":"鸡舍 II","level":8,"upgradesTo":"MelvorBase:ChickenCoopIII","costs":[{"itemId":"MelvorBase:OakLog","name":"橡木","quantity":500}]},{"id":"MelvorBase:ChickenCoopIII","name":"鸡舍 III","level":15,"upgradesTo":"MelvorBase:ChickenCoopVI","costs":[{"itemId":"MelvorBase:OakLog","name":"橡木","quantity":500}]},{"id":"MelvorBase:PastureI","name":"牛羊牧场 I","level":1,"costs":[{"itemId":"MelvorBase:NormalLog","name":"普通原木","quantity":200}]},{"id":"MelvorBase:ChickenCoopVI","name":"鸡舍 VI","level":45,"costs":[{"itemId":"MelvorBase:MapleLog","name":"枫木","quantity":625},{"itemId":"MelvorBase:AdamantiteBar","name":"精金锭","quantity":40}]}]}
             """);
         try
         {
@@ -25,7 +30,7 @@ internal static class LayoutCheck
                 {
                     Id = "MelvorBase:Woodcutting",
                     Name = "伐木",
-                    Children = { CatalogNode.Leaf("oak", "普通树") },
+                    Children = { CatalogNode.Leaf("MelvorBase:Woodcutting>MelvorBase:OakTree", "橡树"), CatalogNode.Leaf("MelvorBase:Woodcutting>MelvorBase:MapleTree", "枫树") },
                 },
                 new CatalogNode
                 {
@@ -219,7 +224,7 @@ internal static class LayoutCheck
             if (!builtin.Checked)
                 return Fail("点了内置配方却没勾上");
             if (skill.Items.Cast<object>().Any(item => item.ToString()?.Contains("伐木", StringComparison.Ordinal) == true))
-                return Fail("内置配方仍列出伐木");
+                return Fail("内置配方仍列出伐木 " + string.Join(" | ", skill.Items.Cast<object>().Select(item => item.ToString())));
             if (skill.Items.Cast<object>().Any(item => item.ToString()?.Contains("不在目录", StringComparison.Ordinal) == true))
                 return Fail("目录里没有的配方仍列出");
             if (skill.Items.Count == 0 || skill.Items[0]?.ToString()?.Contains("弓匠", StringComparison.Ordinal) != true)
@@ -277,6 +282,69 @@ internal static class LayoutCheck
             Application.DoEvents();
             if (builtin.Checked)
                 return Fail("再点一次内置配方仍勾着");
+
+            var enclosure = (CheckBox)All(form).First(control => control.Text == "围栏");
+            if (enclosure.Checked)
+                return Fail("围栏一开始就勾着");
+            enclosure.Checked = true;
+            Application.DoEvents();
+            if (!enclosure.Checked || builtin.Checked)
+                return Fail("勾上围栏后内置配方仍勾着");
+            if (skill.Items.Count < 2 || skill.Items[0]?.ToString()?.Contains("牛羊牧场", StringComparison.Ordinal) != true)
+                return Fail("牛羊牧场没有排在鸡舍前面 " + string.Join(" | ", skill.Items.Cast<object>().Select(item => item.ToString())));
+            if (All(form).Any(control => control.Visible && (control.Text == "总数量" || control.Text == "总等级" || control.Text == "无限" || control.Text == "次数")))
+                return Fail("围栏模式仍显示结束条件");
+            if (All(form).OfType<TextBox>().Any(box => box.Visible))
+                return Fail("围栏模式仍有次数输入框");
+            skill.SelectedIndex = 1;
+            Application.DoEvents();
+            var tiers = All(form).OfType<ComboBox>().First(box => box.Visible && box.Name != "ManualSkill");
+            var coopThree = -1;
+            var coopTwo = -1;
+            for (var i = 0; i < tiers.Items.Count; i++)
+            {
+                var text = tiers.Items[i]?.ToString() ?? "";
+                if (text.Contains("鸡舍 III", StringComparison.Ordinal))
+                    coopThree = i;
+                if (text.Contains("鸡舍 II", StringComparison.Ordinal))
+                    coopTwo = i;
+            }
+            if (coopTwo < 0 || coopThree < coopTwo)
+                return Fail("鸡舍 III 没有排在 II 之后 " + string.Join(" | ", tiers.Items.Cast<object>().Select(item => item.ToString())));
+            tiers.SelectedIndex = coopTwo;
+            Application.DoEvents();
+            var coopNote = string.Join(" ", All(form).OfType<Label>().Where(label => label.Visible).Select(label => label.Text));
+            if (coopNote.Contains("自备", StringComparison.Ordinal))
+                return Fail("鸡舍 III 不该有自备");
+            if (!coopNote.Contains("橡树 500 次", StringComparison.Ordinal))
+                return Fail("鸡舍 III 没写橡树 500 次");
+            if (!add.Enabled)
+                return Fail("鸡舍 III 不能添加");
+            ((Button)add).PerformClick();
+            Application.DoEvents();
+            var afterCoop = PlanStore.Read(Path.Combine(mod, "plans.json"));
+            if (afterCoop == null || afterCoop.Items.Count != 2 || afterCoop.Items[1].ActionId != "MelvorBase:Woodcutting>MelvorBase:OakTree" || afterCoop.Items[1].Stop.Count != 500)
+                return Fail("鸡舍 III 没有追加橡树 500 次");
+            skill.SelectedIndex = 1;
+            Application.DoEvents();
+            var six = All(form).OfType<ComboBox>().First(box => box.Visible && box.Name != "ManualSkill");
+            var sixIndex = -1;
+            for (var i = 0; i < six.Items.Count; i++)
+            {
+                if (six.Items[i]?.ToString()?.Contains("鸡舍 VI", StringComparison.Ordinal) == true)
+                    sixIndex = i;
+            }
+            if (sixIndex < 0)
+                return Fail("鸡舍链里没有鸡舍 VI");
+            six.SelectedIndex = sixIndex;
+            Application.DoEvents();
+            var sixNote = string.Join(" ", All(form).OfType<Label>().Where(label => label.Visible).Select(label => label.Text));
+            if (!sixNote.Contains("枫树 625 次", StringComparison.Ordinal) || !sixNote.Contains("自备 精金锭 40", StringComparison.Ordinal))
+                return Fail("鸡舍 VI 没写枫树和精金锭 " + sixNote);
+            enclosure.Checked = false;
+            Application.DoEvents();
+            if (enclosure.Checked)
+                return Fail("取消围栏后仍勾着");
             for (var i = 0; i < skill.Items.Count; i++)
             {
                 if (skill.Items[i]?.ToString()?.Contains("伐木", StringComparison.Ordinal) == true)
@@ -413,6 +481,10 @@ internal static class LayoutCheck
                 File.Delete(bookPath);
             else
                 File.WriteAllText(bookPath, previousBook);
+            if (previousEnclosures == null)
+                File.Delete(enclosurePath);
+            else
+                File.WriteAllText(enclosurePath, previousEnclosures);
         }
     }
 
