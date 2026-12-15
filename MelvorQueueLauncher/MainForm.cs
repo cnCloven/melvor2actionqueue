@@ -22,6 +22,18 @@ internal sealed class MainForm : Form
     private readonly Button _queueTab = new() { Text = "队列" };
     private readonly Button _farmTab = new() { Text = "农务" };
     private readonly Button _combatTab = new() { Text = CombatConfig.Title };
+    private readonly Button _about = new()
+    {
+        Text = "关于",
+        FlatStyle = FlatStyle.Flat,
+        UseVisualStyleBackColor = false,
+        BackColor = Color.FromArgb(230, 232, 238),
+        ForeColor = Color.FromArgb(22, 24, 29),
+        Width = 64,
+        Height = 28,
+        Anchor = AnchorStyles.Top | AnchorStyles.Right,
+    };
+    private const string GuideUrl = "https://bili2233.cn/MT6lryV";
     private readonly System.Windows.Forms.Timer _watch = new() { Interval = 500 };
     private Process? _game;
     private string? _processName;
@@ -58,7 +70,7 @@ internal sealed class MainForm : Form
             FlowDirection = FlowDirection.LeftToRight,
             WrapContents = false,
             BackColor = Ink,
-            Padding = new Padding(8, 6, 0, 0),
+            Padding = new Padding(8, 6, 80, 0),
             Margin = new Padding(0),
         };
         foreach (var tab in new[] { _queueTab, _farmTab, _combatTab })
@@ -74,8 +86,14 @@ internal sealed class MainForm : Form
             tabs.Controls.Add(tab);
         }
         var tabBar = new Panel { Dock = DockStyle.Top, Height = 40, BackColor = Ink };
+        _about.Font = Font;
+        _about.FlatAppearance.BorderSize = 0;
+        _about.Location = new Point(tabBar.Width - _about.Width - 10, 6);
+        _about.Click += (_, _) => ShowAbout();
+        tabBar.Resize += (_, _) => _about.Left = tabBar.ClientSize.Width - _about.Width - 10;
         tabBar.Controls.Add(tabs);
         tabBar.Controls.Add(new Panel { Dock = DockStyle.Bottom, Height = 1, BackColor = Line });
+        tabBar.Controls.Add(_about);
         _queueTab.Click += (_, _) => ShowPage(ShellPage.Queue);
         _farmTab.Click += (_, _) => ShowPage(ShellPage.Farm);
         _combatTab.Click += (_, _) => ShowPage(ShellPage.Combat);
@@ -117,6 +135,63 @@ internal sealed class MainForm : Form
         else
             _queue.BringToFront();
         MarkTabs(page);
+    }
+
+    private void ShowAbout()
+    {
+        var version = Assembly.GetExecutingAssembly().GetName().Version?.ToString(3) ?? "";
+        using var dialog = new Form
+        {
+            Text = "关于",
+            FormBorderStyle = FormBorderStyle.FixedDialog,
+            StartPosition = FormStartPosition.CenterParent,
+            MaximizeBox = false,
+            MinimizeBox = false,
+            ShowInTaskbar = false,
+            ClientSize = new Size(520, 150),
+            Font = Font,
+            BackColor = Ink,
+            ForeColor = InkText,
+        };
+        dialog.Controls.Add(new Label
+        {
+            AutoSize = false,
+            Location = new Point(20, 16),
+            Size = new Size(480, 52),
+            ForeColor = InkText,
+            BackColor = Ink,
+            Text = "作者：只有超解才能击倒大树\n版本号：" + version,
+        });
+        const string prefix = "指引链接：";
+        const string title = "【melvor idle2(梅尔沃放置2)任务队列-哔哩哔哩】";
+        var link = new LinkLabel
+        {
+            AutoSize = false,
+            Location = new Point(20, 74),
+            Size = new Size(480, 56),
+            LinkColor = GreenLine,
+            ActiveLinkColor = Color.White,
+            VisitedLinkColor = GreenLine,
+            BackColor = Ink,
+            Text = prefix + title + "\n" + GuideUrl,
+        };
+        link.Links.Add(prefix.Length, title.Length, GuideUrl);
+        link.Links.Add(prefix.Length + title.Length + 1, GuideUrl.Length, GuideUrl);
+        link.LinkClicked += (_, e) => OpenGuide(e.Link?.LinkData as string ?? GuideUrl);
+        dialog.Controls.Add(link);
+        dialog.ShowDialog(this);
+    }
+
+    private static void OpenGuide(string url)
+    {
+        try
+        {
+            Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
+        }
+        catch (Exception ex)
+        {
+            RunLog.Line("打不开指引链接 " + ex.Message);
+        }
     }
 
     private void MarkTabs(ShellPage page)
