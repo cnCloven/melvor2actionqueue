@@ -37,12 +37,19 @@ internal static class FarmPageCheck
             var queue = main.Controls.OfType<QueueForm>().Single();
             if (farm.FindForm() != main || queue.FindForm() != main)
                 return 3;
-            main.ShowPage(true);
+            var combat = main.Controls.OfType<CombatPage>().Single();
+            main.ShowPage(ShellPage.Farm);
             if (main.Controls.GetChildIndex(farm) > main.Controls.GetChildIndex(queue))
                 return 4;
-            main.ShowPage(false);
+            main.ShowPage(ShellPage.Queue);
             if (main.Controls.GetChildIndex(queue) > main.Controls.GetChildIndex(farm))
                 return 5;
+            main.ShowPage(ShellPage.Combat);
+            if (main.Controls.GetChildIndex(combat) > main.Controls.GetChildIndex(queue) || main.Controls.GetChildIndex(combat) > main.Controls.GetChildIndex(farm))
+                return 7;
+            main.ShowPage(ShellPage.Queue);
+            if (main.Controls.GetChildIndex(queue) > main.Controls.GetChildIndex(combat))
+                return 8;
             main.Dispose();
             form.Dispose();
             return 0;

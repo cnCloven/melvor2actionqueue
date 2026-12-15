@@ -438,6 +438,10 @@ internal sealed class QueueForm : UserControl
             button.Font = UiFont;
         }
 
+        _add.BackColor = InkText;
+        _add.ForeColor = Ink;
+        _add.FlatAppearance.BorderColor = InkText;
+
     }
 
     private void SetMode(bool builtin, bool enclosure)
@@ -843,7 +847,8 @@ internal sealed class QueueForm : UserControl
         {
             var mark = StatusMark(plan, i);
             var item = plan.Items[i];
-            var path = CombatPath.Find(_catalog, item) ?? CatalogPath.Find(_catalog, item.ActionId) ?? item.ActionId;
+            var combat = CombatFiles.Read(Path.Combine(_location.ModDirectory ?? "", "combat-catalog.json"));
+            var path = CombatPageEditor.Describe(combat, item.AreaId, item.ActionId) ?? CombatPath.Find(_catalog, item) ?? CatalogPath.Find(_catalog, item.ActionId) ?? item.ActionId;
             var rowIndex = _grid.Rows.Add((i + 1).ToString(), path, BuiltinPicker.StopText(_book, item.Stop), mark);
             var row = _grid.Rows[rowIndex];
             row.Cells[UpColumn].Value = i > 0 ? "↑" : "";

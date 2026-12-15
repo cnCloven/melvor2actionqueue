@@ -55,6 +55,169 @@ public static class CombatLive
         return new CombatStock(gear, ammoReady, ammoLeft, stackLeft, spellReady, runes, foodId, foods);
     }
 
+    public static string? CurrentLoadoutId(object game)
+    {
+        foreach (var component in Components(game))
+        {
+            if (component.GetType().Name != "LoadoutComponent")
+                continue;
+            var current = Prop(component, "CurrentLoadout");
+            return Prop(current, "Id") as string ?? Prop(Prop(current, "Data"), "Id") as string;
+        }
+
+        return null;
+    }
+
+    public static string? EnemyStyle(object game)
+    {
+        foreach (var component in Components(game))
+        {
+            if (component.GetType().Name != "CombatActionComponent")
+                continue;
+            if (Prop(component, "Enemy") is not object enemy || Prop(enemy, "Stances") is not IEnumerable stances)
+                return null;
+            var styles = new List<string?>();
+            foreach (var weighted in stances)
+            {
+                if (weighted == null)
+                    continue;
+                var stance = Prop(weighted, "Stance") ?? weighted;
+                styles.Add(Prop(Prop(stance, "CombatStyle"), "Id") as string);
+            }
+
+            return CombatStyle.OneStyle(styles);
+        }
+
+        return null;
+    }
+
+    public static CombatStock ReadLoadout(object game, string loadoutId)
+    {
+        var worn = Read(game);
+        if (CurrentLoadoutId(game) == loadoutId)
+            return worn;
+        object? bank = null;
+        object? equipment = null;
+        object? magic = null;
+        foreach (var component in Components(game))
+        {
+            var name = component.GetType().Name;
+            if (name == "BankInventoryComponent")
+                bank = component;
+            else if (name == "EquipmentComponent")
+                equipment = component;
+            else if (name == "MagicSpellsComponent")
+                magic = component;
+        }
+
+        var gearLoadout = FindSaved(Prop(equipment, "Loadouts"), loadoutId);
+        if (gearLoadout == null)
+            return worn with { Gear = CombatGear.Ammo, AmmoReady = false, AmmoLeft = 0, StackLeft = 0, SpellReady = false, Runes = new List<RuneStack>() };
+        var (gear, ammoReady, ammoLeft, stackLeft) = GearFromLoadout(gearLoadout);
+        var spellReady = false;
+        var runes = new List<RuneStack>();
+        if (gear == CombatGear.Spell)
+            (spellReady, runes) = RunesOf(Prop(FindSaved(Prop(magic, "Loadouts"), loadoutId), "SelectedSpell"), bank);
+        return worn with { Gear = gear, AmmoReady = ammoReady, AmmoLeft = ammoLeft, StackLeft = stackLeft, SpellReady = spellReady, Runes = runes };
+    }
+
+    static object? FindSaved(object? collection, string loadoutId)
+    {
+        foreach (var (key, value) in Entries(collection))
+        {
+            var id = Id(key) ?? Id(Prop(key, "Data"));
+            if (id == loadoutId)
+                return value;
+        }
+
+        return null;
+    }
+
+    static (CombatGear Gear, bool AmmoReady, int AmmoLeft, int StackLeft) GearFromLoadout(object loadout)
+    {
+        var slots = new List<object?>();
+        var raw = Prop(loadout, "Slots");
+        if (raw is IEnumerable list && raw is not string)
+        {
+            foreach (var slot in list)
+                slots.Add(slot);
+        }
+        else
+        {
+            foreach (var (_, slot) in Entries(raw))
+                slots.Add(slot);
+        }
+
+        foreach (var slot in slots)
+        {
+            if (slot == null)
+                continue;
+            var equipped = Prop(slot, "Equipped");
+            var item = ItemOf(equipped);
+            var weapon = WeaponOf(item);
+            if (weapon == null)
+                continue;
+            if (UsesSpells(Prop(weapon, "Type")))
+                return (CombatGear.Spell, false, 0, 0);
+            if (Prop(weapon, "RequiredAmmoType") is object required)
+            {
+                var qty = AmmoQty(slots, required);
+                return (CombatGear.Ammo, qty > 0, qty, 0);
+            }
+
+            var capability = Prop(equipped, "Equipment");
+            var consumes = Prop(capability, "ConsumesOn") is IEnumerable consumed && consumed.Cast<object?>().Any(part => part != null);
+            var counted = Prop(capability, "CanEquipQuantity") is true;
+            if (counted && consumes)
+            {
+                var qty = Prop(slot, "Quantity") is int n ? n : 0;
+                return (CombatGear.Stack, false, 0, qty);
+            }
+
+            return (CombatGear.Plain, false, 0, 0);
+        }
+
+        return (CombatGear.Plain, false, 0, 0);
+    }
+
+    static int AmmoQty(List<object?> slots, object ammoType)
+    {
+        var typeId = Id(ammoType);
+        foreach (var slot in slots)
+        {
+            var item = ItemOf(Prop(slot, "Equipped"));
+            if (Id(item) != typeId && Id(Prop(item, "AmmoType")) != typeId)
+                continue;
+            if (Prop(slot, "Quantity") is int n)
+                return n;
+        }
+
+        return 0;
+    }
+
+    static (bool Ready, List<RuneStack> Runes) RunesOf(object? spell, object? bank)
+    {
+        if (spell == null)
+            return (false, new List<RuneStack>());
+        var costs = Prop(Prop(Prop(spell, "RuneStats"), "RuneCosts"), "Values");
+        var runes = new List<RuneStack>();
+        if (costs is IEnumerable nodes)
+        {
+            foreach (var node in nodes)
+            {
+                if (node == null)
+                    continue;
+                var quantity = Prop(node, "Value");
+                var item = Prop(quantity, "Item");
+                var need = Prop(quantity, "Quantity") is int n ? n : 0;
+                var have = item == null || bank == null ? 0 : BankCount(bank, item);
+                runes.Add(new RuneStack(need, have));
+            }
+        }
+
+        return (true, runes);
+    }
+
     public static void SwapLoadout(object game, string loadoutId)
     {
         foreach (var component in Components(game))
@@ -293,7 +456,7 @@ public static class CombatLive
         return false;
     }
 
-    static object? WeaponOf(object? item) => Capability(item, "WeaponCapability");
+    static object? WeaponOf(object? item) => Capability(item, "WeaponCapability") ?? Prop(item, "Weapon");
 
     static bool HasFood(object item) => Capability(item, "FoodCapability") != null;
 

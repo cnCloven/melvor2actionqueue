@@ -12,8 +12,10 @@ internal sealed class MainForm : Form
 
     private readonly QueueForm _queue;
     private readonly FarmPage _farm;
+    private readonly CombatPage _combat;
     private readonly Button _queueTab = new() { Text = "队列", AutoSize = true };
     private readonly Button _farmTab = new() { Text = "农务", AutoSize = true };
+    private readonly Button _combatTab = new() { Text = "战斗", AutoSize = true };
     private readonly System.Windows.Forms.Timer _watch = new() { Interval = 500 };
     private Process? _game;
     private string? _processName;
@@ -41,6 +43,7 @@ internal sealed class MainForm : Form
         _queue.StatusText = "启动器已运行";
         _queue.GameRunningProvider = GameIsRunning;
         _farm = new FarmPage(located) { Dock = DockStyle.Fill, Visible = false };
+        _combat = new CombatPage(located) { Dock = DockStyle.Fill, Visible = false };
         var tabs = new FlowLayoutPanel
         {
             Dock = DockStyle.Top,
@@ -49,7 +52,7 @@ internal sealed class MainForm : Form
             WrapContents = false,
             BackColor = Color.FromArgb(22, 24, 29),
         };
-        foreach (var tab in new[] { _queueTab, _farmTab })
+        foreach (var tab in new[] { _queueTab, _farmTab, _combatTab })
         {
             tab.FlatStyle = FlatStyle.Flat;
             tab.BackColor = Color.FromArgb(30, 33, 40);
@@ -58,10 +61,12 @@ internal sealed class MainForm : Form
             tab.FlatAppearance.BorderColor = Color.FromArgb(42, 46, 55);
             tabs.Controls.Add(tab);
         }
-        _queueTab.Click += (_, _) => ShowPage(false);
-        _farmTab.Click += (_, _) => ShowPage(true);
+        _queueTab.Click += (_, _) => ShowPage(ShellPage.Queue);
+        _farmTab.Click += (_, _) => ShowPage(ShellPage.Farm);
+        _combatTab.Click += (_, _) => ShowPage(ShellPage.Combat);
         Controls.Add(_queue);
         Controls.Add(_farm);
+        Controls.Add(_combat);
         Controls.Add(tabs);
         _watch.Tick += WatchGame;
     }
@@ -78,15 +83,23 @@ internal sealed class MainForm : Form
     [DllImport("dwmapi.dll")]
     private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
 
-    internal void ShowPage(bool farm)
+    internal void ShowPage(ShellPage page)
     {
-        _farm.Visible = farm;
-        _queue.Visible = !farm;
-        _farm.BringToFront();
-        if (!farm)
-            _queue.BringToFront();
-        if (farm)
+        _queue.Visible = ShellPages.Visible(page, ShellPage.Queue);
+        _farm.Visible = ShellPages.Visible(page, ShellPage.Farm);
+        _combat.Visible = ShellPages.Visible(page, ShellPage.Combat);
+        if (page == ShellPage.Farm)
+        {
+            _farm.BringToFront();
             _farm.RefreshPlots();
+        }
+        else if (page == ShellPage.Combat)
+        {
+            _combat.BringToFront();
+            _combat.RefreshFight();
+        }
+        else
+            _queue.BringToFront();
     }
 
     protected override void OnShown(EventArgs e)
@@ -206,6 +219,7 @@ internal sealed class MainForm : Form
         _modReady = false;
         _queue.StatusText = reason;
         _farm.Blocked(reason);
+        _combat.Blocked(reason);
     }
 
     private static bool EnsureLoader(string gameDir)
@@ -299,6 +313,8 @@ internal sealed class MainForm : Form
                 _queue.StatusText = _modReady ? "游戏运行中" : ModHeld;
             }
 
+            if (_combat.Visible)
+                _combat.RefreshFight();
             if (++_mirrorTick >= 30)
             {
                 _mirrorTick = 0;
@@ -314,6 +330,7 @@ internal sealed class MainForm : Form
             if (_modReady = InstallMod(_gameDir))
             {
                 _farm.Blocked(null);
+                _combat.Blocked(null);
                 _queue.StatusText = "队列模组已换上，从启动器打开游戏";
             }
         }

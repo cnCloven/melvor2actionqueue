@@ -117,6 +117,7 @@ sealed class QueueSession
     bool _ignoreOwnStop;
     bool _bankFullArmed;
     bool _watchCombat;
+    string? _enemyStyle;
     string? _seenFood;
     int _seenFoodQty = -1;
     string? _heldId;
@@ -251,32 +252,8 @@ sealed class QueueSession
         }
         if (!_watchCombat || CombatItem(plan) == null)
             _watchCombat = _watchCombat && CombatItem(plan) != null;
-        if (_watchCombat && !offline && game != null)
-        {
-            var stock = CombatLive.Read(game);
-            var owned = stock.Foods.FirstOrDefault(food => food.Id == stock.FoodId)?.Quantity ?? 0;
-            if (stock.FoodId != _seenFood || owned != _seenFoodQty)
-            {
-                _seenFood = stock.FoodId;
-                _seenFoodQty = owned;
-                _log.Line("战斗食物 " + (stock.FoodId ?? "无") + " x" + owned);
-            }
-
-            var move = CombatRules.WhileFighting(stock);
-            if (move.Act == CombatAct.Stop)
-            {
-                if (!_met)
-                    _log.Line("战斗耗尽");
-                _met = true;
-                if (!_stopped)
-                    LiveWorld.ForceStopCurrent(game);
-            }
-            else if (move.Act == CombatAct.Feed && move.FoodId != null)
-            {
-                CombatLive.SelectFood(game, move.FoodId);
-                _log.Line("换成食物 " + move.FoodId);
-            }
-        }
+        if (_watchCombat && !offline && game != null && CombatItem(plan) is PlanItem fighting)
+            WatchCombat(game, planPath, plan, fighting);
 
         var view = new LoopView
         {
@@ -314,7 +291,10 @@ sealed class QueueSession
         var beforePaused = plan.Paused;
         var outcome = _loop.Tick(view, plan);
         if (plan.Index != beforeIndex)
+        {
             _watchCombat = false;
+            _enemyStyle = null;
+        }
         _saveWasLoaded = true;
         if (view.ActionStopped)
         {
@@ -329,10 +309,14 @@ sealed class QueueSession
             var skills = LiveWorld.ListSkills(game);
             CatalogStore.Write(Path.Combine(_directory, "catalog.json"), skills);
             FarmWatch.WriteCatalog(game, Path.Combine(_directory, "farm-catalog.json"));
+            WriteCombatCatalog(game);
         }
 
         if (game != null && _frame % 300 == 0)
+        {
             FarmWatch.Tend(game, FarmFiles.ReadChoices(Path.Combine(_directory, "farm-choices.json")), _log.Line);
+            WriteCombatCatalog(game);
+        }
 
         if (FarmWatch.IsPlot(CurrentId(plan), Path.Combine(_directory, "farm-catalog.json")) && outcome.Start)
         {
@@ -386,7 +370,7 @@ sealed class QueueSession
 
         if (outcome.Start && outcome.ActionId != null && outcome.Stop != null && game != null && CombatItem(plan) is PlanItem combatItem)
         {
-            BeginCombat(game, planPath, combatItem);
+            BeginCombat(game, planPath, plan, combatItem);
         }
         else if (outcome.Start && outcome.ActionId != null && outcome.Stop != null && game != null)
         {
@@ -463,19 +447,107 @@ sealed class QueueSession
     internal static QueuePlan? PlanToTick(QueuePlan? read)
         => read;
 
+    void WriteCombatCatalog(object game)
+    {
+        var combat = CombatFiles.ReadGame(game);
+        if (combat != null)
+            CombatFiles.WriteIfChanged(Path.Combine(_directory, "combat-catalog.json"), combat);
+    }
+
     static PlanItem? CombatItem(QueuePlan plan)
     {
         if (plan.Index < 0 || plan.Index >= plan.Items.Count)
             return null;
         var item = plan.Items[plan.Index];
-        return string.IsNullOrEmpty(item.LoadoutId) ? null : item;
+        return string.IsNullOrEmpty(item.AreaId) ? null : item;
     }
 
-    void BeginCombat(object game, string planPath, PlanItem item)
+    void WatchCombat(object game, string planPath, QueuePlan plan, PlanItem item)
+    {
+        var stock = CombatLive.Read(game);
+        var owned = stock.Foods.FirstOrDefault(food => food.Id == stock.FoodId)?.Quantity ?? 0;
+        if (stock.FoodId != _seenFood || owned != _seenFoodQty)
+        {
+            _seenFood = stock.FoodId;
+            _seenFoodQty = owned;
+            _log.Line("战斗食物 " + (stock.FoodId ?? "无") + " x" + owned);
+        }
+
+        var live = CombatLive.EnemyStyle(game) ?? _enemyStyle;
+        var order = PlanCombat(game, item, live, false);
+        if (order.Done)
+        {
+            if (!_met)
+                _log.Line("战斗耗尽");
+            _met = true;
+            if (!_stopped)
+                LiveWorld.ForceStopCurrent(game);
+            return;
+        }
+
+        if (order.Pause)
+        {
+            plan.Paused = true;
+            var reason = order.Reason ?? "战斗不能继续";
+            File.WriteAllText(Path.Combine(_directory, "status.txt"), reason);
+            _log.Line(reason);
+            return;
+        }
+
+        if (!string.IsNullOrEmpty(order.LoadoutId) && CombatLive.CurrentLoadoutId(game) != order.LoadoutId)
+        {
+            _ignoreOwnStop = true;
+            CombatLive.SwapLoadout(game, order.LoadoutId);
+            _enemyStyle = live;
+            var restarted = CombatLive.SelectEnemy(game, item.AreaId!, item.ActionId) && CombatLive.Start(game);
+            if (!CombatOrderPlanner.InterruptedSwap(restarted).Start)
+            {
+                _armingId = null;
+                _heldId = item.ActionId;
+                _heldHandOk = true;
+                _heldStamp = File.Exists(planPath) ? File.GetLastWriteTimeUtc(planPath) : DateTime.MinValue;
+                _log.Line("换页后没有重新开始 " + item.ActionId);
+                return;
+            }
+
+            _log.Line("换成装备栏 " + order.LoadoutId);
+            return;
+        }
+
+        if (!string.IsNullOrEmpty(order.LoadoutId))
+            _enemyStyle = live;
+        if (order.FoodId != null)
+        {
+            CombatLive.SelectFood(game, order.FoodId);
+            _log.Line("换成食物 " + order.FoodId);
+        }
+    }
+
+    CombatOrder PlanCombat(object game, PlanItem item, string? enemyStyle, bool begin)
+    {
+        var catalog = CombatFiles.Read(Path.Combine(_directory, "combat-catalog.json"));
+        var board = CombatFiles.ReadStyles(Path.Combine(_directory, "combat-styles.json"));
+        var encounter = CombatEncounter.Styles(catalog, item.AreaId, item.ActionId);
+        var stocks = new Dictionary<CombatSlot, CombatStock>();
+        foreach (var slot in CombatStyle.Order)
+        {
+            var id = board[slot].LoadoutId;
+            if (!string.IsNullOrEmpty(id))
+                stocks[slot] = CombatLive.ReadLoadout(game, id);
+        }
+
+        var foods = CombatLive.Read(game);
+        if (begin)
+            return CombatOrderPlanner.Begin(item.LoadoutId, CombatEncounter.Opening(catalog, item.AreaId, item.ActionId), encounter, board, stocks, foods.Foods);
+        var known = encounter.Where(style => !string.IsNullOrEmpty(style)).Select(style => style!).ToList();
+        return CombatOrderPlanner.Next(_enemyStyle, enemyStyle, known, board, stocks, foods.Foods, foods.FoodId);
+    }
+
+    void BeginCombat(object game, string planPath, QueuePlan plan, PlanItem item)
     {
         try
         {
-            BeginCombatNow(game, planPath, item);
+            BeginCombatNow(game, planPath, plan, item);
         }
         catch (Exception ex)
         {
@@ -488,14 +560,22 @@ sealed class QueueSession
         }
     }
 
-    void BeginCombatNow(object game, string planPath, PlanItem item)
+    void BeginCombatNow(object game, string planPath, QueuePlan plan, PlanItem item)
     {
         _armingId = item.ActionId;
-        CombatLive.SwapLoadout(game, item.LoadoutId!);
-        var stock = CombatLive.Read(game);
-        _log.Line("战斗读取 武器 " + stock.Gear + " 法术 " + stock.SpellReady + " 符文 " + string.Join(",", stock.Runes.Select(rune => rune.Have + "/" + rune.Need)) + " 食物 " + stock.Foods.Count);
-        var start = CombatRules.AtStart(stock);
-        if (start.Act == CombatAct.Stop)
+        var order = PlanCombat(game, item, null, true);
+        if (order.Pause)
+        {
+            _armingId = null;
+            _loop.CancelArm();
+            plan.Paused = true;
+            var reason = order.Reason ?? "战斗不能开始";
+            File.WriteAllText(Path.Combine(_directory, "status.txt"), reason);
+            _log.Line(reason);
+            return;
+        }
+
+        if (order.Done)
         {
             _armingId = null;
             _met = true;
@@ -505,8 +585,12 @@ sealed class QueueSession
             return;
         }
 
-        if (start.FoodId != null)
-            CombatLive.SelectFood(game, start.FoodId);
+        if (!string.IsNullOrEmpty(order.LoadoutId))
+            CombatLive.SwapLoadout(game, order.LoadoutId);
+        var stock = CombatLive.Read(game);
+        _log.Line("战斗读取 武器 " + stock.Gear + " 法术 " + stock.SpellReady + " 符文 " + string.Join(",", stock.Runes.Select(rune => rune.Have + "/" + rune.Need)) + " 食物 " + stock.Foods.Count);
+        if (order.FoodId != null)
+            CombatLive.SelectFood(game, order.FoodId);
         if (string.IsNullOrEmpty(item.AreaId) || !CombatLive.SelectEnemy(game, item.AreaId, item.ActionId) || !CombatLive.Start(game))
         {
             _armingId = null;
@@ -519,9 +603,10 @@ sealed class QueueSession
 
         LiveStop.WatchStopped(game, item.ActionId, MarkStopped, _log);
         _watchCombat = true;
+        _enemyStyle = CombatEncounter.Opening(CombatFiles.Read(Path.Combine(_directory, "combat-catalog.json")), item.AreaId, item.ActionId);
         _seenFood = null;
         _seenFoodQty = -1;
-        _log.Line("开始战斗 " + item.LoadoutId + " " + item.AreaId + " " + item.ActionId + " 食物 " + start.FoodId);
+        _log.Line("开始战斗 " + order.LoadoutId + " " + item.AreaId + " " + item.ActionId + " 食物 " + order.FoodId);
     }
 
     void MarkMet(bool met)
@@ -817,10 +902,7 @@ static class LiveWorld
                 listed.Add(skill);
         }
 
-        var combat = CombatReader.Read(game);
-        if (combat != null && combat.Children.Count > 0)
-            listed.Add(combat);
-        return listed;
+        return ActionCatalog.WithoutCombat(listed);
     }
 
     static CatalogNode? BuildSkill(object entity)
