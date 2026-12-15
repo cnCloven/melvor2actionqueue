@@ -64,11 +64,20 @@ internal static class FarmPageCheck
 internal sealed class FarmPage : UserControl
 {
     private static readonly Color Ink = Color.FromArgb(22, 24, 29);
+    private static readonly Color Paper = Color.FromArgb(30, 33, 40);
     private static readonly Color InkText = Color.FromArgb(230, 232, 238);
+    private static readonly Color Ash = Color.FromArgb(139, 145, 157);
     private static readonly Font UiFont = new("Microsoft YaHei UI", 10F);
 
     private readonly GameLocation _location;
-    private readonly FlowLayoutPanel _rows = new() { Dock = DockStyle.Fill, FlowDirection = FlowDirection.TopDown, WrapContents = false, AutoScroll = true };
+    private readonly FlowLayoutPanel _rows = new()
+    {
+        Dock = DockStyle.Fill,
+        FlowDirection = FlowDirection.TopDown,
+        WrapContents = false,
+        AutoScroll = true,
+        Padding = new Padding(12, 4, 12, 12),
+    };
     private readonly Label _note = new() { AutoSize = true, Text = "游戏还没报出田地" };
     private string? _stamp;
     private bool _placing;
@@ -83,7 +92,18 @@ internal sealed class FarmPage : UserControl
         _note.ForeColor = InkText;
         _rows.BackColor = Ink;
         _rows.Controls.Add(_note);
+        _rows.SizeChanged += (_, _) => StretchRows();
+        var lead = new Label
+        {
+            Text = "每块田选一种作物。空着表示这块不种。",
+            Dock = DockStyle.Top,
+            Height = 28,
+            ForeColor = Ash,
+            BackColor = Ink,
+            Padding = new Padding(12, 8, 12, 0),
+        };
         Controls.Add(_rows);
+        Controls.Add(lead);
     }
 
     internal void Blocked(string? reason)
@@ -124,6 +144,7 @@ internal sealed class FarmPage : UserControl
             }
             foreach (var plot in catalog.Plots)
                 _rows.Controls.Add(RowFor(plot, choices));
+            StretchRows();
         }
         finally
         {
@@ -133,9 +154,9 @@ internal sealed class FarmPage : UserControl
 
     private Control RowFor(FarmPlot plot, FarmChoicesFile choices)
     {
-        var row = new FlowLayoutPanel { AutoSize = true, FlowDirection = FlowDirection.LeftToRight, WrapContents = false, BackColor = Ink };
-        row.Controls.Add(new Label { Text = plot.Name, AutoSize = true, ForeColor = InkText, Width = 120, Margin = new Padding(0, 6, 8, 0) });
-        var box = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 220 };
+        var row = CardRow();
+        row.Controls.Add(new Label { Text = plot.Name, AutoSize = false, Size = new Size(88, 23), ForeColor = InkText, BackColor = Paper, Margin = new Padding(0, 4, 8, 0) });
+        var box = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 220, FlatStyle = FlatStyle.Flat, BackColor = Ink, ForeColor = InkText };
         box.Items.Add(new CropItem("", "（空着）"));
         foreach (var crop in plot.Crops)
             box.Items.Add(new CropItem(crop.Id, crop.Name));
@@ -152,6 +173,27 @@ internal sealed class FarmPage : UserControl
         row.Controls.Add(box);
         return row;
     }
+
+    private void StretchRows()
+    {
+        var width = Math.Max(280, _rows.ClientSize.Width - _rows.Padding.Horizontal);
+        foreach (Control child in _rows.Controls)
+        {
+            if (child is FlowLayoutPanel row)
+                row.Width = width;
+        }
+    }
+
+    private static FlowLayoutPanel CardRow() => new()
+    {
+        AutoSize = false,
+        Height = 44,
+        FlowDirection = FlowDirection.LeftToRight,
+        WrapContents = false,
+        BackColor = Paper,
+        Padding = new Padding(12, 8, 12, 8),
+        Margin = new Padding(0, 0, 0, 8),
+    };
 
     private static int IndexOf(ComboBox box, string cropId)
     {

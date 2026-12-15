@@ -8,19 +8,23 @@ public sealed class PlanItem
     public string ActionId { get; set; } = "";
     public string? LoadoutId { get; set; }
     public string? AreaId { get; set; }
+    public string? MasterId { get; set; }
     public StopSpec Stop { get; set; } = new();
+
+    public string RunKey => string.IsNullOrEmpty(MasterId) ? ActionId : "slayer:" + MasterId;
 }
 
 public sealed class QueuePlan
 {
     public bool Paused { get; set; }
+    public string PauseReason { get; set; } = "";
     public bool Started { get; set; }
     public int Index { get; set; }
     public List<PlanItem> Items { get; set; } = new();
 
     public QueuePlan Copy()
     {
-        var copy = new QueuePlan { Paused = Paused, Started = Started, Index = Index };
+        var copy = new QueuePlan { Paused = Paused, PauseReason = PauseReason, Started = Started, Index = Index };
         foreach (var item in Items)
         {
             copy.Items.Add(new PlanItem
@@ -28,6 +32,7 @@ public sealed class QueuePlan
                 ActionId = item.ActionId,
                 LoadoutId = item.LoadoutId,
                 AreaId = item.AreaId,
+                MasterId = item.MasterId,
                 Stop = new StopSpec
                 {
                     Kind = item.Stop.Kind,
@@ -301,6 +306,7 @@ public static class PlanEditor
     {
         var next = disk.Copy();
         next.Paused = true;
+        next.PauseReason = "";
         return next;
     }
 
@@ -314,6 +320,7 @@ public static class PlanEditor
     {
         var next = disk.Copy();
         next.Paused = false;
+        next.PauseReason = "";
         return next;
     }
 
@@ -326,6 +333,7 @@ public sealed class BlueprintItem
     public string ActionId { get; set; } = "";
     public string? LoadoutId { get; set; }
     public string? AreaId { get; set; }
+    public string? MasterId { get; set; }
     public StopSpec? Stop { get; set; }
 }
 
@@ -382,6 +390,7 @@ public static class BlueprintEditor
                 ActionId = item.ActionId,
                 LoadoutId = item.LoadoutId,
                 AreaId = item.AreaId,
+                MasterId = item.MasterId,
                 Stop = CopyStop(item.Stop),
             });
         }
@@ -406,18 +415,21 @@ public static class BlueprintEditor
                 return EditResult.Fail("第 " + number + " 件没有结束条件");
             if (!PlanEditor.KnownKind(item.Stop.Kind))
                 return EditResult.Fail("第 " + number + " 件的结束条件不认识");
-            if (!PlanEditor.ContainsLeaf(catalog, item.ActionId))
+            var slayer = !string.IsNullOrEmpty(item.MasterId);
+            if (!slayer && !PlanEditor.ContainsLeaf(catalog, item.ActionId))
                 return EditResult.Fail("第 " + number + " 件不在目录里：" + item.ActionId);
         }
 
         var next = disk.Copy();
         foreach (var item in blueprint.Items)
         {
+            var slayer = !string.IsNullOrEmpty(item.MasterId);
             next.Items.Add(new PlanItem
             {
-                ActionId = item.ActionId,
+                ActionId = slayer ? "" : item.ActionId,
                 LoadoutId = item.LoadoutId,
-                AreaId = item.AreaId,
+                AreaId = slayer ? null : item.AreaId,
+                MasterId = item.MasterId,
                 Stop = CopyStop(item.Stop!),
             });
         }

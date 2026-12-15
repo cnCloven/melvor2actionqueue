@@ -55,12 +55,16 @@ public static class CombatEditor
 {
     public static string[] LevelLabels(string? skillId)
     {
+        if (skillId == QueueSkills.Combat)
+            return ["技能", "区域", "地图", "怪物", ""];
+        if (skillId == QueueSkills.Slayer)
+            return ["技能", "大师", "", "", ""];
         if (skillId == CombatCatalog.SkillId)
             return ["技能", "装备栏", "战斗区域", "区域", "怪物"];
         return ["技能", "子级1", "子级2", "子级3", "子级4"];
     }
 
-    public static bool ExhaustOnly(string? skillId) => skillId == CombatCatalog.SkillId;
+    public static bool ExhaustOnly(string? skillId) => skillId == CombatCatalog.SkillId || QueueSkills.IsFight(skillId);
 }
 
 public static class CombatPath

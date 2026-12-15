@@ -47,18 +47,17 @@ internal sealed class QueueForm : UserControl
     private readonly RadioButton _combatRadio = new() { Text = "耗尽" };
     private readonly RadioButton _foreverRadio = new() { Text = "无限" };
     private readonly Button _add = new() { Text = "添加" };
-    private readonly CheckBox _builtinToggle = new() { Text = "内置配方", AutoSize = true };
-    private readonly CheckBox _enclosureToggle = new() { Text = "围栏", AutoSize = true };
-    private readonly Label _enclosureNote = new() { AutoSize = false, Dock = DockStyle.Fill, Visible = false };
+    private readonly Button _config = new() { Text = "战斗配置", AutoSize = true, Visible = false };
+    private readonly Label _fightNote = new() { AutoSize = true, Visible = false, MaximumSize = new Size(260, 0) };
+    private readonly FlowLayoutPanel _configBox = new();
+    private readonly CheckBox _builtinToggle = new GatherSwitch();
     private readonly RadioButton _totalRadio = new() { Text = "总数量" };
     private readonly TextBox _totalInput = new();
     private readonly RadioButton _gradeRadio = new() { Text = "总等级" };
     private readonly TextBox _gradeInput = new();
     private readonly RadioButton _openRadio = new() { Text = "无限" };
     private readonly List<RecipeDef> _book;
-    private readonly List<EnclosureTier> _enclosures;
     private bool _builtinMode;
-    private bool _enclosureMode;
     private readonly Button _start = new() { Text = "开始", AutoSize = true };
     private readonly Button _clear = new() { Text = "清除队列", AutoSize = true };
     private readonly Button _saveBlueprint = new() { Text = "保存蓝图", AutoSize = true, Enabled = false };
@@ -90,9 +89,13 @@ internal sealed class QueueForm : UserControl
     }
 
     private Func<bool>? _gameRunning;
+    [Browsable(false)]
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    internal Action? OpenConfig { get; set; }
     private IReadOnlyList<CatalogNode>? _catalog;
     private string? _catalogStamp;
     private string? _planStamp;
+    private string? _slayerStamp;
     private string? _progressStamp;
     private TaskProgress? _shownProgress;
     private bool _suppressEvents;
@@ -117,7 +120,6 @@ internal sealed class QueueForm : UserControl
     {
         _location = location;
         _book = LoadBook();
-        _enclosures = LoadEnclosures();
         Font = UiFont;
         BackColor = Ink;
         ForeColor = InkText;
@@ -184,10 +186,6 @@ internal sealed class QueueForm : UserControl
         _endBox.Controls.Add(_materialGroup, 0, 1);
         _endBox.Controls.Add(_builtinGroup, 0, 1);
         _endBox.Controls.Add(_combatGroup, 0, 1);
-        _enclosureNote.ForeColor = InkText;
-        _enclosureNote.BackColor = Ink;
-        _enclosureNote.Margin = new Padding(0, 2, 0, 2);
-        _endBox.Controls.Add(_enclosureNote, 0, 1);
         _add.Dock = DockStyle.Fill;
         _add.Margin = new Padding(0);
         _endBox.Controls.Add(_add, 0, 2);
@@ -235,12 +233,27 @@ internal sealed class QueueForm : UserControl
             Margin = new Padding(0),
             Padding = new Padding(0, 0, 0, 4),
         };
-        _builtinToggle.Margin = new Padding(0, 0, 12, 0);
-        _enclosureToggle.Margin = new Padding(0);
+        _builtinToggle.Margin = new Padding(0);
         modeBar.Controls.Add(_builtinToggle);
-        modeBar.Controls.Add(_enclosureToggle);
         var rail = new Panel { Dock = DockStyle.Right, Width = RailWidth, BackColor = Ink, AutoScroll = true };
+        _config.Dock = DockStyle.Top;
+        _config.Margin = new Padding(0, 0, 0, 6);
+        _config.Click += (_, _) => OpenConfig?.Invoke();
+        _fightNote.Dock = DockStyle.Top;
+        _fightNote.ForeColor = InkText;
+        _fightNote.BackColor = Ink;
+        _configBox.Dock = DockStyle.Top;
+        _configBox.AutoSize = true;
+        _configBox.FlowDirection = FlowDirection.TopDown;
+        _configBox.WrapContents = false;
+        _configBox.Visible = false;
+        _configBox.BackColor = Ink;
+        _configBox.Margin = new Padding(0);
+        _configBox.Padding = new Padding(0, 4, 0, 0);
+        _configBox.Controls.Add(_config);
+        _configBox.Controls.Add(_fightNote);
         rail.Controls.Add(_endBox);
+        rail.Controls.Add(_configBox);
         rail.Controls.Add(_editor);
         rail.Controls.Add(modeBar);
         PaintChrome(topBar, leftBar, rail, endLabel);
@@ -270,25 +283,7 @@ internal sealed class QueueForm : UserControl
         {
             if (_suppressEvents)
                 return;
-            if (_builtinToggle.Checked && _enclosureToggle.Checked)
-            {
-                _suppressEvents = true;
-                _enclosureToggle.Checked = false;
-                _suppressEvents = false;
-            }
-            SetMode(_builtinToggle.Checked, false);
-        };
-        _enclosureToggle.CheckedChanged += (_, _) =>
-        {
-            if (_suppressEvents)
-                return;
-            if (_enclosureToggle.Checked && _builtinToggle.Checked)
-            {
-                _suppressEvents = true;
-                _builtinToggle.Checked = false;
-                _suppressEvents = false;
-            }
-            SetMode(false, _enclosureToggle.Checked);
+            SetMode(_builtinToggle.Checked);
         };
         _add.Click += (_, _) => AddSelected();
         _start.Click += (_, _) => StartQueue();
@@ -345,17 +340,10 @@ internal sealed class QueueForm : UserControl
         FitOptionRows(_builtinGroup);
         var endLabel = _endBox.GetControlFromPosition(0, 0);
         _endBox.RowStyles[0] = new RowStyle(SizeType.Absolute, Math.Max(1, endLabel?.PreferredSize.Height ?? line));
-        var group = _enclosureMode ? null : _builtinGroup.Visible ? _builtinGroup : _combatGroup.Visible ? _combatGroup : _infiniteGroup.Visible ? _infiniteGroup : _materialGroup;
+        var group = _builtinGroup.Visible ? _builtinGroup : _combatGroup.Visible ? _combatGroup : _infiniteGroup.Visible ? _infiniteGroup : _materialGroup;
         var options = 0;
-        if (group != null)
-        {
-            for (var i = 0; i < group.RowStyles.Count; i++)
-                options += (int)Math.Ceiling(group.RowStyles[i].Height);
-        }
-        else if (_enclosureNote.Visible)
-        {
-            options = Math.Max(_enclosureNote.PreferredSize.Height, _enclosureNote.Font.Height);
-        }
+        for (var i = 0; i < group.RowStyles.Count; i++)
+            options += (int)Math.Ceiling(group.RowStyles[i].Height);
         _endBox.RowStyles[1] = new RowStyle(SizeType.Absolute, Math.Max(1, options));
         _endBox.RowStyles[2] = new RowStyle(SizeType.Absolute, Math.Max(1, _add.PreferredSize.Height + _add.Margin.Vertical));
     }
@@ -426,9 +414,7 @@ internal sealed class QueueForm : UserControl
         _combatGroup.BackColor = Ink;
         _builtinToggle.BackColor = Ink;
         _builtinToggle.ForeColor = InkText;
-        _enclosureToggle.BackColor = Ink;
-        _enclosureToggle.ForeColor = InkText;
-        foreach (var button in new[] { _start, _clear, _saveBlueprint, _loadBlueprint, _add })
+        foreach (var button in new[] { _start, _clear, _saveBlueprint, _loadBlueprint, _add, _config })
         {
             button.FlatStyle = FlatStyle.Flat;
             button.BackColor = Paper;
@@ -444,12 +430,11 @@ internal sealed class QueueForm : UserControl
 
     }
 
-    private void SetMode(bool builtin, bool enclosure)
+    private void SetMode(bool builtin)
     {
-        if (_builtinMode == builtin && _enclosureMode == enclosure)
+        if (_builtinMode == builtin)
             return;
         _builtinMode = builtin;
-        _enclosureMode = enclosure;
         _suppressEvents = true;
         try
         {
@@ -470,18 +455,21 @@ internal sealed class QueueForm : UserControl
     {
         for (var i = 0; i < MaxLevels; i++)
             ClearItems(_levels[i]);
-        if (_enclosureMode)
+        var inGame = _gameRunning?.Invoke() == true;
+        var masters = SlayerFiles.Read(Path.Combine(_location.ModDirectory ?? "", "slayer-masters.json"));
+        var now = SlayerFiles.ReadNow(Path.Combine(_location.ModDirectory ?? "", "slayer-now.json"));
+        if (_catalog == null)
         {
-            foreach (var chain in EnclosurePicker.Chains(_enclosures))
-                AddItem(_levels[0], chain);
+            if (!_builtinMode)
+                AddItem(_levels[0], QueueSlayer.Skill(masters, now, inGame));
             return;
         }
-        if (_catalog == null)
-            return;
+
         var skills = _builtinMode
             ? BuiltinTree.Filter(_catalog, _book.Select(recipe => recipe.ActionId), _book.Where(recipe => recipe.Plot).Select(recipe => recipe.ActionId))
             : CatalogSort.ByLevel(_catalog).ToList();
-        foreach (var skill in skills)
+        var combat = CombatFiles.Read(Path.Combine(_location.ModDirectory ?? "", "combat-catalog.json"));
+        foreach (var skill in QueueSkills.Append(skills, QueueCombat.Skill(combat), QueueSlayer.Skill(masters, now, inGame)))
             AddItem(_levels[0], skill);
     }
 
@@ -538,6 +526,27 @@ internal sealed class QueueForm : UserControl
         return column;
     }
 
+    private string FightNote()
+    {
+        if (_location.ModDirectory == null)
+            return "";
+        var catalog = CombatFiles.Read(Path.Combine(_location.ModDirectory, "combat-catalog.json"));
+        var board = CombatFiles.ReadStyles(Path.Combine(_location.ModDirectory, "combat-styles.json"));
+        if (SelectedNode(0)?.Id == QueueSkills.Slayer)
+        {
+            var masters = SlayerFiles.Read(Path.Combine(_location.ModDirectory, "slayer-masters.json"));
+            var now = SlayerFiles.ReadNow(Path.Combine(_location.ModDirectory, "slayer-now.json"));
+            var master = masters?.Masters.FirstOrDefault(item => item.Id == SelectedNode(1)?.Id);
+            return master == null ? "" : QueueSlayer.Note(catalog, board, master, now);
+        }
+
+        var area = SelectedNode(2);
+        if (area == null)
+            return "";
+        var monsterId = area.IsLeaf ? null : SelectedNode(3)?.Id;
+        return CombatPageEditor.Note(catalog, board, area.Id, monsterId);
+    }
+
     private bool IsSkillSelected() => SelectedNode(0) != null;
 
     private bool IsInfiniteSkillSelected()
@@ -550,24 +559,6 @@ internal sealed class QueueForm : UserControl
     {
         var skillSelectedNow = IsSkillSelected();
         var infiniteNow = skillSelectedNow && IsInfiniteSkillSelected();
-        if (_enclosureMode)
-        {
-            if (!_endBox.Visible)
-                _endBox.Visible = true;
-            _infiniteGroup.Visible = false;
-            _materialGroup.Visible = false;
-            _builtinGroup.Visible = false;
-            _combatGroup.Visible = false;
-            _enclosureNote.Visible = true;
-            _enclosureNote.Text = EnclosureNote();
-            _stopShown = "enclosure";
-            _skillIsInfinite = null;
-            UpdateInputs();
-            ApplyEnabled();
-            return;
-        }
-
-        _enclosureNote.Visible = false;
         if (!skillSelectedNow)
         {
             if (_endBox.Visible)
@@ -617,6 +608,11 @@ internal sealed class QueueForm : UserControl
             }
         }
 
+        var fight = QueueSkills.IsFight(SelectedNode(0)?.Id);
+        _configBox.Visible = fight;
+        _config.Visible = fight;
+        _fightNote.Visible = fight;
+        _fightNote.Text = fight ? FightNote() : "";
         UpdateInputs();
         ApplyEnabled();
     }
@@ -678,7 +674,8 @@ internal sealed class QueueForm : UserControl
         var planPath = Path.Combine(_location.ModDirectory, "plans.json");
         var catalogStamp = Stamp(catalogPath);
         var planStamp = Stamp(planPath);
-        if (!force && catalogStamp == _catalogStamp && planStamp == _planStamp)
+        var slayerStamp = (_gameRunning?.Invoke() == true ? "1" : "0") + Stamp(Path.Combine(_location.ModDirectory, "slayer-masters.json")) + Stamp(Path.Combine(_location.ModDirectory, "slayer-now.json"));
+        if (!force && catalogStamp == _catalogStamp && planStamp == _planStamp && slayerStamp == _slayerStamp)
         {
             RefreshProgress(false);
             return;
@@ -686,6 +683,7 @@ internal sealed class QueueForm : UserControl
         var selectedIds = CaptureSelection();
         _catalogStamp = catalogStamp;
         _planStamp = planStamp;
+        _slayerStamp = slayerStamp;
         _catalog = CatalogStore.Read(catalogPath);
 
         try
@@ -693,7 +691,7 @@ internal sealed class QueueForm : UserControl
             _suppressEvents = true;
             for (var i = 0; i < MaxLevels; i++)
                 ClearItems(_levels[i]);
-            if (_catalog != null)
+            if (_catalog != null || !_builtinMode)
             {
                 FillSkillList();
                 RestoreSelection(selectedIds);
@@ -760,7 +758,7 @@ internal sealed class QueueForm : UserControl
         var node = SelectedNode(level);
         if (node == null || node.IsLeaf || level + 1 >= MaxLevels)
             return;
-        var children = _enclosureMode ? node.Children : CatalogSort.ByLevel(node.Children);
+        var children = CatalogSort.ByLevel(node.Children);
         foreach (var child in children)
             AddItem(_levels[level + 1], child);
     }
@@ -809,9 +807,7 @@ internal sealed class QueueForm : UserControl
         var selections = new CatalogNode?[MaxLevels];
         for (var i = 0; i < MaxLevels; i++)
             selections[i] = OptionAt(_levels[i])?.Node;
-        var labels = _enclosureMode
-            ? new[] { "围栏", "级别", "", "", "" }
-            : CombatEditor.LevelLabels(selections[0]?.Id);
+        var labels = CombatEditor.LevelLabels(selections[0]?.Id);
         for (var i = 0; i < MaxLevels; i++)
             _levelLabels[i].Text = labels[i];
         var state = CascadeState.Compute(_catalog, selections);
@@ -848,7 +844,9 @@ internal sealed class QueueForm : UserControl
             var mark = StatusMark(plan, i);
             var item = plan.Items[i];
             var combat = CombatFiles.Read(Path.Combine(_location.ModDirectory ?? "", "combat-catalog.json"));
-            var path = CombatPageEditor.Describe(combat, item.AreaId, item.ActionId) ?? CombatPath.Find(_catalog, item) ?? CatalogPath.Find(_catalog, item.ActionId) ?? item.ActionId;
+            var masters = SlayerFiles.Read(Path.Combine(_location.ModDirectory ?? "", "slayer-masters.json"));
+            var now = SlayerFiles.ReadNow(Path.Combine(_location.ModDirectory ?? "", "slayer-now.json"));
+            var path = QueueSlayer.Describe(masters, now, item.MasterId) ?? CombatPageEditor.Describe(combat, item.AreaId, item.ActionId) ?? CombatPath.Find(_catalog, item) ?? CatalogPath.Find(_catalog, item.ActionId) ?? item.ActionId;
             var rowIndex = _grid.Rows.Add((i + 1).ToString(), path, BuiltinPicker.StopText(_book, item.Stop), mark);
             var row = _grid.Rows[rowIndex];
             row.Cells[UpColumn].Value = i > 0 ? "↑" : "";
@@ -865,6 +863,8 @@ internal sealed class QueueForm : UserControl
             row.DefaultCellStyle.ForeColor = fore;
             row.DefaultCellStyle.SelectionBackColor = SelectedTone(back);
             row.DefaultCellStyle.SelectionForeColor = fore;
+            row.Cells[DeleteColumn].Style.ForeColor = Color.FromArgb(196, 92, 92);
+            row.Cells[DeleteColumn].Style.SelectionForeColor = Color.FromArgb(196, 92, 92);
         }
 
         if (IsHandleCreated)
@@ -1078,8 +1078,9 @@ internal sealed class QueueForm : UserControl
     {
         var gameDir = _location.ExePath == null ? null : Path.GetDirectoryName(_location.ExePath);
         var loaderReady = gameDir != null && LoaderInstall.IsReady(gameDir);
-        var addReady = _enclosureMode ? EnclosureReady() : SelectedLeaf() != null && EndConditionFilled();
-        var state = QueueUiState.Create(_location, _enclosureMode || _catalog != null, addReady, false, loaderReady);
+        var leaf = SelectedLeaf();
+        var addReady = leaf?.Id != QueueSlayer.WaitingId && leaf != null && EndConditionFilled();
+        var state = QueueUiState.Create(_location, _catalog != null, addReady, false, loaderReady);
         _add.Enabled = state.AddEnabled;
         _loadBlueprint.Enabled = _catalog != null && loaderReady;
         if (!string.IsNullOrEmpty(state.Reason))
@@ -1106,31 +1107,6 @@ internal sealed class QueueForm : UserControl
         var text = File.ReadAllText(path).Trim();
         if (text.Length > 0)
             SetDetail(text);
-    }
-
-    private string EnclosureNote()
-    {
-        var tier = SelectedEnclosure();
-        if (tier == null)
-            return "";
-        return EnclosurePicker.Explain(EnclosureWood.Plan(_book, tier), _book);
-    }
-
-    private EnclosureTier? SelectedEnclosure()
-    {
-        if (!_enclosureMode)
-            return null;
-        var id = SelectedNode(1)?.Id;
-        return id == null ? null : _enclosures.FirstOrDefault(tier => tier.Id == id);
-    }
-
-    private bool EnclosureReady()
-    {
-        var tier = SelectedEnclosure();
-        if (tier == null || _catalog == null)
-            return false;
-        var planned = EnclosureWood.Plan(_book, tier);
-        return planned.Ok && planned.Tasks.All(task => PlanEditor.ContainsLeaf(_catalog, task.ActionId));
     }
 
     private bool EndConditionFilled()
@@ -1164,21 +1140,6 @@ internal sealed class QueueForm : UserControl
         return false;
     }
 
-    private static List<EnclosureTier> LoadEnclosures()
-    {
-        var path = Path.Combine(AppContext.BaseDirectory, "Enclosures.json");
-        if (!File.Exists(path))
-            return new List<EnclosureTier>();
-        try
-        {
-            return EnclosureBook.Read(path).Tiers;
-        }
-        catch (Exception)
-        {
-            return new List<EnclosureTier>();
-        }
-    }
-
     private static List<RecipeDef> LoadBook()
     {
         var path = Path.Combine(AppContext.BaseDirectory, "RecipeBook.json");
@@ -1199,30 +1160,36 @@ internal sealed class QueueForm : UserControl
         var plan = ReadPlan();
         if (plan == null || _location.ModDirectory == null)
             return;
-        if (_enclosureMode)
-        {
-            var tier = SelectedEnclosure();
-            if (tier == null || _catalog == null)
-                return;
-            var planned = EnclosureWood.Plan(_book, tier);
-            var enclosureEdit = EnclosureApply.TryAdd(plan, _catalog, _book, tier);
-            if (!enclosureEdit.Ok || enclosureEdit.Plan == null)
-            {
-                SetDetail(enclosureEdit.Error ?? "不能添加");
-                return;
-            }
-
-            _detail = "";
-            PlanStore.Write(Path.Combine(_location.ModDirectory, "plans.json"), enclosureEdit.Plan);
-            Reload(true);
-            return;
-        }
-
         var leaf = SelectedLeaf();
         if (_catalog == null || leaf == null)
             return;
         EditResult edited;
-        if (_builtinMode)
+        var skillId = SelectedNode(0)?.Id;
+        if (skillId == QueueSkills.Combat || skillId == QueueSkills.Slayer)
+        {
+            var combat = CombatFiles.Read(Path.Combine(_location.ModDirectory, "combat-catalog.json"));
+            var board = CombatFiles.ReadStyles(Path.Combine(_location.ModDirectory, "combat-styles.json"));
+            if (skillId == QueueSkills.Slayer)
+            {
+                var masters = SlayerFiles.Read(Path.Combine(_location.ModDirectory, "slayer-masters.json"));
+                edited = QueueSlayer.TryAdd(plan, masters, combat, board, leaf.Id);
+            }
+            else
+            {
+                var area = SelectedNode(2);
+                var monster = SelectedNode(3);
+                var areaId = area?.Id;
+                var monsterId = monster?.Id;
+                if (area is { IsLeaf: true })
+                {
+                    areaId = area.Id;
+                    monsterId = null;
+                }
+
+                edited = CombatPageEditor.TryAdd(plan, combat, board, areaId, monsterId);
+            }
+        }
+        else if (_builtinMode)
         {
             if (BuiltinChoice() is not BuiltinStopChoice choice)
             {
@@ -1271,6 +1238,7 @@ internal sealed class QueueForm : UserControl
         var plan = PlanStore.Read(path) ?? new QueuePlan();
         plan.Started = true;
         plan.Paused = false;
+        plan.PauseReason = "";
         PlanStore.Write(path, plan);
         Reload(true);
     }
@@ -1514,5 +1482,40 @@ internal sealed class QueueForm : UserControl
         {
             return "";
         }
+    }
+}
+
+internal sealed class GatherSwitch : CheckBox
+{
+    private static readonly Color TrackOff = Color.FromArgb(58, 63, 74);
+    private static readonly Color TrackOn = Color.FromArgb(29, 92, 64);
+    private static readonly Color KnobOff = Color.FromArgb(139, 145, 157);
+    private static readonly Color KnobOn = Color.FromArgb(62, 207, 142);
+
+    internal GatherSwitch()
+    {
+        Text = "自动采集原料";
+        AutoSize = false;
+        Size = new Size(168, 22);
+        SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer, true);
+        Cursor = Cursors.Hand;
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        var g = e.Graphics;
+        g.Clear(Parent?.BackColor ?? BackColor);
+        g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+        var track = new Rectangle(0, 3, 28, 16);
+        using (var brush = new SolidBrush(Checked ? TrackOn : TrackOff))
+        {
+            g.FillEllipse(brush, track.X, track.Y, 16, 16);
+            g.FillEllipse(brush, track.Right - 16, track.Y, 16, 16);
+            g.FillRectangle(brush, track.X + 8, track.Y, 12, 16);
+        }
+
+        using var knob = new SolidBrush(Checked ? KnobOn : KnobOff);
+        g.FillEllipse(knob, Checked ? track.Right - 14 : track.X + 2, track.Y + 2, 12, 12);
+        TextRenderer.DrawText(g, Text, Font, new Rectangle(36, 0, Width - 36, Height), ForeColor, TextFormatFlags.VerticalCenter | TextFormatFlags.Left);
     }
 }

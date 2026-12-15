@@ -118,6 +118,9 @@ sealed class QueueSession
     bool _bankFullArmed;
     bool _watchCombat;
     string? _enemyStyle;
+    string? _enemyId;
+    bool _slayerWaited;
+    int _slayerNoted = -1;
     string? _seenFood;
     int _seenFoodQty = -1;
     string? _heldId;
@@ -233,6 +236,14 @@ sealed class QueueSession
         var plan = PlanToTick(PlanStore.Read(planPath));
         if (plan == null)
             return;
+        if (SlayerWait.CanRelease(plan, SlayerFiles.ReadNow(Path.Combine(_directory, "slayer-now.json"))))
+        {
+            plan = SlayerWait.Release(plan);
+            PlanStore.Write(planPath, plan);
+            _loop.CancelArm();
+            _stopped = false;
+            _met = false;
+        }
         if (_armingId != null && game != null && LiveWorld.CurrentRunning(game, _armingId))
         {
             _armingId = null;
@@ -252,6 +263,7 @@ sealed class QueueSession
         }
         if (!_watchCombat || CombatItem(plan) == null)
             _watchCombat = _watchCombat && CombatItem(plan) != null;
+        _slayerWaited = false;
         if (_watchCombat && !offline && game != null && CombatItem(plan) is PlanItem fighting)
             WatchCombat(game, planPath, plan, fighting);
 
@@ -289,11 +301,13 @@ sealed class QueueSession
         }
         var beforeIndex = plan.Index;
         var beforePaused = plan.Paused;
+        var beforeReason = plan.PauseReason;
         var outcome = _loop.Tick(view, plan);
         if (plan.Index != beforeIndex)
         {
             _watchCombat = false;
             _enemyStyle = null;
+            _enemyId = null;
         }
         _saveWasLoaded = true;
         if (view.ActionStopped)
@@ -310,12 +324,14 @@ sealed class QueueSession
             CatalogStore.Write(Path.Combine(_directory, "catalog.json"), skills);
             FarmWatch.WriteCatalog(game, Path.Combine(_directory, "farm-catalog.json"));
             WriteCombatCatalog(game);
+            WriteSlayer(game);
         }
 
         if (game != null && _frame % 300 == 0)
         {
             FarmWatch.Tend(game, FarmFiles.ReadChoices(Path.Combine(_directory, "farm-choices.json")), _log.Line);
             WriteCombatCatalog(game);
+            WriteSlayer(game);
         }
 
         if (FarmWatch.IsPlot(CurrentId(plan), Path.Combine(_directory, "farm-catalog.json")) && outcome.Start)
@@ -429,11 +445,14 @@ sealed class QueueSession
             }
         }
 
-        if (plan.Index != beforeIndex || plan.Paused != beforePaused)
+        if (outcome.Paused && !_slayerWaited)
+            plan.PauseReason = "";
+        if (plan.Index != beforeIndex || plan.Paused != beforePaused || plan.PauseReason != beforeReason)
         {
             var latest = PlanStore.Read(planPath) ?? plan;
             latest.Index = plan.Index;
             latest.Paused = plan.Paused;
+            latest.PauseReason = plan.PauseReason;
             PlanStore.Write(planPath, latest);
         }
     }
@@ -459,7 +478,34 @@ sealed class QueueSession
         if (plan.Index < 0 || plan.Index >= plan.Items.Count)
             return null;
         var item = plan.Items[plan.Index];
-        return string.IsNullOrEmpty(item.AreaId) ? null : item;
+        if (string.IsNullOrEmpty(item.AreaId) && string.IsNullOrEmpty(item.MasterId))
+            return null;
+        return item;
+    }
+
+    void WriteSlayer(object game)
+    {
+        var read = SlayerLive.Read(game);
+        if (read == null)
+        {
+            if (_slayerNoted != 0)
+            {
+                _slayerNoted = 0;
+                _log.Line("屠杀名单没读到");
+            }
+
+            return;
+        }
+
+        var count = read.Value.Masters.Masters.Count;
+        if (count != _slayerNoted)
+        {
+            _slayerNoted = count;
+            _log.Line("屠杀名单 " + count);
+        }
+
+        SlayerFiles.WriteIfChanged(Path.Combine(_directory, "slayer-masters.json"), read.Value.Masters);
+        SlayerFiles.WriteNowIfChanged(Path.Combine(_directory, "slayer-now.json"), read.Value.Now);
     }
 
     void WatchCombat(object game, string planPath, QueuePlan plan, PlanItem item)
@@ -471,6 +517,12 @@ sealed class QueueSession
             _seenFood = stock.FoodId;
             _seenFoodQty = owned;
             _log.Line("战斗食物 " + (stock.FoodId ?? "无") + " x" + owned);
+        }
+
+        if (!string.IsNullOrEmpty(item.MasterId))
+        {
+            WatchSlayer(game, plan, item);
+            return;
         }
 
         var live = CombatLive.EnemyStyle(game) ?? _enemyStyle;
@@ -503,7 +555,7 @@ sealed class QueueSession
             if (!CombatOrderPlanner.InterruptedSwap(restarted).Start)
             {
                 _armingId = null;
-                _heldId = item.ActionId;
+                _heldId = item.RunKey;
                 _heldHandOk = true;
                 _heldStamp = File.Exists(planPath) ? File.GetLastWriteTimeUtc(planPath) : DateTime.MinValue;
                 _log.Line("换页后没有重新开始 " + item.ActionId);
@@ -522,6 +574,158 @@ sealed class QueueSession
             _log.Line("换成食物 " + order.FoodId);
         }
     }
+
+    void WatchSlayer(object game, QueuePlan plan, PlanItem item)
+    {
+        var picture = Picture(game, item.MasterId);
+        var foods = CombatLive.Read(game);
+        var order = SlayerPlanner.Follow(_enemyId, picture.EnemyId, _enemyStyle, picture.Style, picture.Known, picture.Board, picture.Stocks, foods.Foods, foods.FoodId);
+        if (order.Pause && order.Reason == SlayerWait.Reason)
+        {
+            _slayerWaited = true;
+            _ignoreOwnStop = true;
+            _stopped = false;
+            plan.Paused = true;
+            plan.PauseReason = SlayerWait.Reason;
+            _enemyId = null;
+            _log.Line("屠杀没有目标，暂停");
+            return;
+        }
+
+        if (order.Done)
+        {
+            _met = true;
+            if (!_stopped)
+                LiveWorld.ForceStopCurrent(game);
+            return;
+        }
+
+        if (order.Pause)
+        {
+            plan.Paused = true;
+            plan.PauseReason = "";
+            File.WriteAllText(Path.Combine(_directory, "status.txt"), order.Reason ?? "战斗不能继续");
+            return;
+        }
+
+        if (!string.IsNullOrEmpty(order.LoadoutId) && CombatLive.CurrentLoadoutId(game) != order.LoadoutId)
+        {
+            _ignoreOwnStop = true;
+            CombatLive.SwapLoadout(game, order.LoadoutId);
+            _enemyStyle = picture.Style;
+            _enemyId = picture.EnemyId;
+            var restarted = picture.AreaId != null && picture.EnemyId != null && CombatLive.SelectEnemy(game, picture.AreaId, picture.EnemyId) && CombatLive.Start(game);
+            if (!CombatOrderPlanner.InterruptedSwap(restarted).Start)
+                _log.Line("换页后没有重新开始 " + item.MasterId);
+            return;
+        }
+
+        if (!string.Equals(_enemyId, picture.EnemyId, StringComparison.Ordinal) && order.Start && picture.AreaId != null && picture.EnemyId != null)
+        {
+            _ignoreOwnStop = true;
+            _enemyStyle = picture.Style;
+            _enemyId = picture.EnemyId;
+            if (!CombatLive.SelectEnemy(game, picture.AreaId, picture.EnemyId) || !CombatLive.Start(game))
+                _log.Line("屠杀目标没有重新开始 " + picture.EnemyId);
+            return;
+        }
+
+        _enemyStyle = picture.Style;
+        _enemyId = picture.EnemyId;
+        if (order.FoodId != null)
+            CombatLive.SelectFood(game, order.FoodId);
+    }
+
+    void BeginSlayer(object game, string planPath, QueuePlan plan, PlanItem item)
+    {
+        var picture = Picture(game, item.MasterId);
+        var foods = CombatLive.Read(game);
+        var order = SlayerPlanner.Begin(picture.EnemyId, picture.Style, picture.AreaId, picture.Encounter, picture.Board, picture.Stocks, foods.Foods);
+        if (order.Pause)
+        {
+            _armingId = null;
+            _loop.CancelArm();
+            plan.Paused = true;
+            plan.PauseReason = order.Reason == SlayerWait.Reason ? SlayerWait.Reason : "";
+            if (order.Reason == SlayerWait.Reason)
+                _slayerWaited = true;
+            File.WriteAllText(Path.Combine(_directory, "status.txt"), order.Reason ?? "战斗不能开始");
+            _log.Line(order.Reason ?? "战斗不能开始");
+            return;
+        }
+
+        if (order.Done)
+        {
+            _armingId = null;
+            _met = true;
+            _stopped = true;
+            _loop.CancelArm();
+            _log.Line("屠杀一开始就耗尽 " + item.MasterId);
+            return;
+        }
+
+        if (!string.IsNullOrEmpty(order.LoadoutId))
+            CombatLive.SwapLoadout(game, order.LoadoutId);
+        if (order.FoodId != null)
+            CombatLive.SelectFood(game, order.FoodId);
+        if (picture.AreaId == null || picture.EnemyId == null || !CombatLive.SelectEnemy(game, picture.AreaId, picture.EnemyId) || !CombatLive.Start(game))
+        {
+            _armingId = null;
+            _heldId = item.RunKey;
+            _heldHandOk = true;
+            _heldStamp = File.Exists(planPath) ? File.GetLastWriteTimeUtc(planPath) : DateTime.MinValue;
+            _log.Line("屠杀没有开始，点开始会再试 " + item.MasterId);
+            return;
+        }
+
+        LiveStop.WatchStopped(game, item.RunKey, MarkStopped, _log);
+        _watchCombat = true;
+        _enemyStyle = picture.Style;
+        _enemyId = picture.EnemyId;
+        _log.Line("开始屠杀 " + order.LoadoutId + " " + item.MasterId + " " + picture.EnemyId);
+    }
+
+    SlayerView Picture(object game, string? masterId)
+    {
+        var masters = SlayerFiles.Read(Path.Combine(_directory, "slayer-masters.json"));
+        var now = SlayerFiles.ReadNow(Path.Combine(_directory, "slayer-now.json"));
+        var catalog = CombatFiles.Read(Path.Combine(_directory, "combat-catalog.json"));
+        var board = CombatFiles.ReadStyles(Path.Combine(_directory, "combat-styles.json"));
+        var master = masters?.Masters.FirstOrDefault(item => item.Id == masterId);
+        var row = now?.Masters.FirstOrDefault(item => item.Id == masterId);
+        var areas = master?.Areas ?? new List<string>();
+        var encounter = SlayerEncounter.Styles(catalog, areas);
+        var known = encounter.Where(style => !string.IsNullOrEmpty(style)).Select(style => style!).ToList();
+        var stocks = new Dictionary<CombatSlot, CombatStock>();
+        foreach (var slot in CombatStyle.Order)
+        {
+            var id = board[slot].LoadoutId;
+            if (!string.IsNullOrEmpty(id))
+                stocks[slot] = CombatLive.ReadLoadout(game, id);
+        }
+
+        string? style = null;
+        if (!string.IsNullOrEmpty(row?.EnemyId) && catalog != null)
+        {
+            foreach (var area in catalog.Areas)
+            {
+                var monster = area.Monsters.FirstOrDefault(item => item.Id == row.EnemyId);
+                if (monster != null)
+                    style = monster.Style;
+            }
+        }
+
+        return new SlayerView(row?.EnemyId, style, SlayerEncounter.AreaOf(catalog, areas, row?.EnemyId ?? ""), encounter, known, board, stocks);
+    }
+
+    readonly record struct SlayerView(
+        string? EnemyId,
+        string? Style,
+        string? AreaId,
+        IReadOnlyList<string?> Encounter,
+        IReadOnlyList<string> Known,
+        StyleBoard Board,
+        Dictionary<CombatSlot, CombatStock> Stocks);
 
     CombatOrder PlanCombat(object game, PlanItem item, string? enemyStyle, bool begin)
     {
@@ -552,7 +756,7 @@ sealed class QueueSession
         catch (Exception ex)
         {
             _armingId = null;
-            _heldId = item.ActionId;
+            _heldId = item.RunKey;
             _heldHandOk = true;
             _heldStamp = File.Exists(planPath) ? File.GetLastWriteTimeUtc(planPath) : DateTime.MinValue;
             _loop.CancelArm();
@@ -562,7 +766,13 @@ sealed class QueueSession
 
     void BeginCombatNow(object game, string planPath, QueuePlan plan, PlanItem item)
     {
-        _armingId = item.ActionId;
+        _armingId = item.RunKey;
+        if (!string.IsNullOrEmpty(item.MasterId))
+        {
+            BeginSlayer(game, planPath, plan, item);
+            return;
+        }
+
         var order = PlanCombat(game, item, null, true);
         if (order.Pause)
         {
@@ -594,7 +804,7 @@ sealed class QueueSession
         if (string.IsNullOrEmpty(item.AreaId) || !CombatLive.SelectEnemy(game, item.AreaId, item.ActionId) || !CombatLive.Start(game))
         {
             _armingId = null;
-            _heldId = item.ActionId;
+            _heldId = item.RunKey;
             _heldHandOk = true;
             _heldStamp = File.Exists(planPath) ? File.GetLastWriteTimeUtc(planPath) : DateTime.MinValue;
             _log.Line("战斗没有开始，点开始会再试 " + item.ActionId);

@@ -81,7 +81,7 @@ public sealed class QueueLoop
             return outcome;
         }
 
-        var wanted = plan.Index >= 0 && plan.Index < plan.Items.Count ? plan.Items[plan.Index].ActionId : null;
+        var wanted = plan.Index >= 0 && plan.Index < plan.Items.Count ? plan.Items[plan.Index].RunKey : null;
         var switched = _armedId != null && _armedId != wanted;
         if (switched)
         {
@@ -122,9 +122,9 @@ public sealed class QueueLoop
     {
         var item = plan.Items[plan.Index];
         outcome.Start = true;
-        outcome.ActionId = item.ActionId;
+        outcome.ActionId = item.RunKey;
         outcome.Stop = item.Stop;
-        _armedId = item.ActionId;
+        _armedId = item.RunKey;
         _waitRunning = true;
     }
 

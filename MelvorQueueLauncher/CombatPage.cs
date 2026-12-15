@@ -5,28 +5,25 @@ using ActiveActionQueue;
 internal sealed class CombatPage : UserControl
 {
     private static readonly Color Ink = Color.FromArgb(22, 24, 29);
+    private static readonly Color Paper = Color.FromArgb(30, 33, 40);
     private static readonly Color InkText = Color.FromArgb(230, 232, 238);
+    private static readonly Color Ash = Color.FromArgb(139, 145, 157);
     private static readonly Font UiFont = new("Microsoft YaHei UI", 10F);
 
     private readonly GameLocation _location;
-    private readonly FlowLayoutPanel _rows = new() { Dock = DockStyle.Fill, FlowDirection = FlowDirection.TopDown, WrapContents = false, AutoScroll = true, BackColor = Color.FromArgb(22, 24, 29) };
+    private readonly FlowLayoutPanel _rows = new()
+    {
+        Dock = DockStyle.Fill,
+        FlowDirection = FlowDirection.TopDown,
+        WrapContents = false,
+        AutoScroll = true,
+        BackColor = Color.FromArgb(22, 24, 29),
+        Padding = new Padding(12, 4, 12, 12),
+    };
     private readonly Label _note = new() { AutoSize = true, MaximumSize = new Size(700, 0) };
     private readonly ComboBox _melee = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 220 };
     private readonly ComboBox _ranged = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 220 };
     private readonly ComboBox _magic = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 220 };
-    private readonly ComboBox _category = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 220 };
-    private readonly ComboBox _area = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 220 };
-    private readonly ComboBox _monster = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 220 };
-    private readonly Control _targetRow;
-    private readonly Button _add = new()
-    {
-        Text = "加入队列",
-        AutoSize = true,
-        FlatStyle = FlatStyle.Flat,
-        BackColor = Color.FromArgb(230, 232, 238),
-        ForeColor = Color.FromArgb(22, 24, 29),
-        UseVisualStyleBackColor = false,
-    };
     private string? _stamp;
     private bool _placing;
     private string? _blocked;
@@ -39,23 +36,33 @@ internal sealed class CombatPage : UserControl
         BackColor = Ink;
         ForeColor = InkText;
         _note.ForeColor = InkText;
-        _rows.Controls.Add(Row("近战", _melee));
-        _rows.Controls.Add(Row("远程", _ranged));
-        _rows.Controls.Add(Row("魔法", _magic));
-        _rows.Controls.Add(Row("区域", _category));
-        _rows.Controls.Add(Row("地图", _area));
-        _targetRow = Row("战斗目标", _monster);
-        _rows.Controls.Add(_targetRow);
+        _rows.Controls.Add(Row(CombatConfig.Slots[0], _melee));
+        _rows.Controls.Add(Row(CombatConfig.Slots[1], _ranged));
+        _rows.Controls.Add(Row(CombatConfig.Slots[2], _magic));
         _rows.Controls.Add(_note);
-        _rows.Controls.Add(_add);
         Controls.Add(_rows);
+        StretchRows();
+        foreach (var box in new[] { _melee, _ranged, _magic })
+        {
+            box.FlatStyle = FlatStyle.Flat;
+            box.BackColor = Ink;
+            box.ForeColor = InkText;
+        }
+
+        _rows.SizeChanged += (_, _) => StretchRows();
+        var lead = new Label
+        {
+            Text = "三套打法。队列打到对应的怪时，用这里选的那一套。",
+            Dock = DockStyle.Top,
+            Height = 28,
+            ForeColor = Ash,
+            BackColor = Ink,
+            Padding = new Padding(12, 8, 12, 0),
+        };
+        Controls.Add(lead);
         _melee.SelectedIndexChanged += (_, _) => SlotChanged(CombatSlot.Melee, _melee);
         _ranged.SelectedIndexChanged += (_, _) => SlotChanged(CombatSlot.Ranged, _ranged);
         _magic.SelectedIndexChanged += (_, _) => SlotChanged(CombatSlot.Magic, _magic);
-        _category.SelectedIndexChanged += (_, _) => ShowMaps();
-        _area.SelectedIndexChanged += (_, _) => ShowMonsters();
-        _monster.SelectedIndexChanged += (_, _) => ShowNote();
-        _add.Click += (_, _) => AddFight();
     }
 
     internal void Blocked(string? reason)
@@ -70,7 +77,6 @@ internal sealed class CombatPage : UserControl
         if (_blocked != null)
         {
             _note.Text = _blocked;
-            _add.Enabled = false;
             return;
         }
 
@@ -84,7 +90,6 @@ internal sealed class CombatPage : UserControl
             try
             {
                 FillSlots(catalog);
-                FillPlaces(catalog);
             }
             finally
             {
@@ -109,7 +114,7 @@ internal sealed class CombatPage : UserControl
             }
         }
 
-        ShowNote();
+        _note.Text = "";
     }
 
     private void FillSlots(CombatCatalogFile? catalog)
@@ -123,47 +128,6 @@ internal sealed class CombatPage : UserControl
             foreach (var loadout in catalog.Loadouts)
                 box.Items.Add(new PageItem(loadout.Id, loadout.Name));
         }
-    }
-
-    private void FillPlaces(CombatCatalogFile? catalog)
-    {
-        var category = (_category.SelectedItem as PageItem)?.Id;
-        var areaId = (_area.SelectedItem as PageItem)?.Id;
-        var monsterId = (_monster.SelectedItem as PageItem)?.Id;
-        _category.Items.Clear();
-        _category.Items.Add(new PageItem(null, "（没选）"));
-        foreach (var name in CombatPageEditor.Categories(catalog))
-            _category.Items.Add(new PageItem(name, name));
-        Select(_category, category);
-        FillMaps(catalog, areaId, monsterId);
-    }
-
-    private void ShowMaps()
-    {
-        if (_placing)
-            return;
-        _placing = true;
-        try
-        {
-            FillMaps(CombatFiles.Read(CatalogPath()), null, null);
-        }
-        finally
-        {
-            _placing = false;
-        }
-
-        ShowNote();
-    }
-
-    private void FillMaps(CombatCatalogFile? catalog, string? areaId, string? monsterId)
-    {
-        var category = (_category.SelectedItem as PageItem)?.Id;
-        _area.Items.Clear();
-        _area.Items.Add(new PageItem(null, "（没选）"));
-        foreach (var map in CombatPageEditor.Maps(catalog, category))
-            _area.Items.Add(new PageItem(map.Id, map.Name));
-        Select(_area, areaId);
-        FillMonsters(catalog, monsterId);
     }
 
     private void SlotChanged(CombatSlot slot, ComboBox box)
@@ -185,76 +149,31 @@ internal sealed class CombatPage : UserControl
         {
             _placing = false;
         }
-
-        ShowNote();
     }
 
-    private void ShowMonsters()
+    private void StretchRows()
     {
-        if (_placing)
-            return;
-        var catalog = CombatFiles.Read(CatalogPath());
-        _placing = true;
-        try
+        var width = Math.Max(280, _rows.ClientSize.Width - _rows.Padding.Horizontal);
+        foreach (Control child in _rows.Controls)
         {
-            FillMonsters(catalog, null);
+            if (child is FlowLayoutPanel row)
+                row.Width = width;
         }
-        finally
-        {
-            _placing = false;
-        }
-
-        ShowNote();
-    }
-
-    private void FillMonsters(CombatCatalogFile? catalog, string? monsterId)
-    {
-        var area = catalog?.Areas.FirstOrDefault(item => item.Id == (_area.SelectedItem as PageItem)?.Id);
-        _monster.Items.Clear();
-        _monster.Items.Add(new PageItem(null, "（没选）"));
-        if (area != null && !area.Dungeon)
-        {
-            foreach (var monster in area.Monsters)
-                _monster.Items.Add(new PageItem(monster.Id, monster.Name));
-        }
-
-        _targetRow.Visible = area is { Dungeon: false };
-        Select(_monster, monsterId);
-    }
-
-    private void ShowNote()
-    {
-        var catalog = CombatFiles.Read(CatalogPath());
-        var areaId = (_area.SelectedItem as PageItem)?.Id;
-        var monsterId = (_monster.SelectedItem as PageItem)?.Id;
-        _note.Text = CombatPageEditor.Note(catalog, _board, areaId, monsterId);
-        var area = catalog?.Areas.FirstOrDefault(item => item.Id == areaId);
-        var ready = area != null && (area.Dungeon || !string.IsNullOrEmpty(monsterId));
-        _add.Enabled = ready && CombatPageEditor.TryAdd(new QueuePlan(), catalog, _board, areaId, monsterId).Ok;
-    }
-
-    private void AddFight()
-    {
-        if (_location.ModDirectory == null)
-            return;
-        var planPath = Path.Combine(_location.ModDirectory, "plans.json");
-        var plan = PlanStore.Read(planPath) ?? new QueuePlan();
-        var catalog = CombatFiles.Read(CatalogPath());
-        var edited = CombatPageEditor.TryAdd(plan, catalog, _board, (_area.SelectedItem as PageItem)?.Id, (_monster.SelectedItem as PageItem)?.Id);
-        if (!edited.Ok || edited.Plan == null)
-        {
-            _note.Text = edited.Error ?? "不能添加";
-            return;
-        }
-
-        PlanStore.Write(planPath, edited.Plan);
-        _note.Text = "已加入队列";
     }
 
     private static Control Row(string label, Control box)
     {
-        var row = new FlowLayoutPanel { AutoSize = true, FlowDirection = FlowDirection.LeftToRight, WrapContents = false, BackColor = Color.FromArgb(22, 24, 29) };
-        row.Controls.Add(new Label { Text = label, AutoSize = true, ForeColor = Color.FromArgb(230, 232, 238), Width = 72, Margin = new Padding(0, 6, 8, 0) });
+        var row = new FlowLayoutPanel
+        {
+            AutoSize = false,
+            Height = 44,
+            FlowDirection = FlowDirection.LeftToRight,
+            WrapContents = false,
+            BackColor = Paper,
+            Padding = new Padding(12, 8, 12, 8),
+            Margin = new Padding(0, 0, 0, 8),
+        };
+        row.Controls.Add(new Label { Text = label, AutoSize = false, Size = new Size(88, 23), ForeColor = InkText, BackColor = Paper, Margin = new Padding(0, 4, 8, 0) });
         row.Controls.Add(box);
         return row;
     }

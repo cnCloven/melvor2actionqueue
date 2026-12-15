@@ -169,6 +169,25 @@ public static class StyleFight
         return missing.Count == 0 ? null : "缺" + string.Join("、", missing);
     }
 
+    public static string SwitchLine(string? enemyStyle, StyleBoard board, CombatCatalogFile? catalog)
+    {
+        var counter = CombatStyle.Counter(enemyStyle);
+        CombatSlot? enemySlot = null;
+        foreach (var slot in CombatStyle.Order)
+        {
+            if (CombatStyle.StyleId(slot) == enemyStyle)
+                enemySlot = slot;
+        }
+
+        if (counter == null || enemySlot == null)
+            return "不止一种风格";
+        var id = board[counter.Value].LoadoutId;
+        if (string.IsNullOrEmpty(id))
+            return "缺" + CombatStyle.SlotLabel(counter.Value);
+        var name = catalog?.Loadouts.FirstOrDefault(item => item.Id == id)?.Name ?? id;
+        return "当前目标战斗风格" + CombatStyle.SlotLabel(enemySlot.Value) + "，已切换战斗风格" + name;
+    }
+
     public static bool NeededSpent(IReadOnlyList<string> enemyStyles, IReadOnlyDictionary<CombatSlot, CombatStock> stocks)
     {
         foreach (var style in enemyStyles.Distinct())
@@ -279,17 +298,7 @@ public static class CombatPageEditor
                 continue;
             }
 
-            var enemy = CombatStyle.SlotLabel(style == CombatStyle.Melee ? CombatSlot.Melee : style == CombatStyle.Ranged ? CombatSlot.Ranged : CombatSlot.Magic);
-            var slot = CombatStyle.Counter(style)!.Value;
-            var id = board[slot].LoadoutId;
-            if (string.IsNullOrEmpty(id))
-            {
-                parts.Add("缺" + CombatStyle.SlotLabel(slot));
-                continue;
-            }
-
-            var name = catalog!.Loadouts.FirstOrDefault(item => item.Id == id)?.Name ?? id;
-            parts.Add("这是" + enemy + "，将换上" + name);
+            parts.Add(StyleFight.SwitchLine(style, board, catalog));
         }
 
         return string.Join("；", parts);

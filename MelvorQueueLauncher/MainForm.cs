@@ -13,9 +13,15 @@ internal sealed class MainForm : Form
     private readonly QueueForm _queue;
     private readonly FarmPage _farm;
     private readonly CombatPage _combat;
-    private readonly Button _queueTab = new() { Text = "队列", AutoSize = true };
-    private readonly Button _farmTab = new() { Text = "农务", AutoSize = true };
-    private readonly Button _combatTab = new() { Text = "战斗", AutoSize = true };
+    private static readonly Color Ink = Color.FromArgb(22, 24, 29);
+    private static readonly Color Line = Color.FromArgb(42, 46, 55);
+    private static readonly Color InkText = Color.FromArgb(230, 232, 238);
+    private static readonly Color Ash = Color.FromArgb(139, 145, 157);
+    private static readonly Color GreenLine = Color.FromArgb(62, 207, 142);
+
+    private readonly Button _queueTab = new() { Text = "队列" };
+    private readonly Button _farmTab = new() { Text = "农务" };
+    private readonly Button _combatTab = new() { Text = CombatConfig.Title };
     private readonly System.Windows.Forms.Timer _watch = new() { Interval = 500 };
     private Process? _game;
     private string? _processName;
@@ -37,37 +43,47 @@ internal sealed class MainForm : Form
         // 不能缩得比默认更小，否则右边的选项又会挤成截图里那样。
         MinimumSize = SizeFromClientSize(new Size(760, 560));
         Font = new Font("Microsoft YaHei UI", 11F);
+        BackColor = Ink;
 
         var located = ActiveActionQueue.GameInstalls.Locate(AppContext.BaseDirectory, SteamLibraries.FindMelvorExecutables());
         _queue = new QueueForm(located) { Dock = DockStyle.Fill };
         _queue.StatusText = "启动器已运行";
         _queue.GameRunningProvider = GameIsRunning;
+        _queue.OpenConfig = () => ShowPage(ShellPage.Combat);
         _farm = new FarmPage(located) { Dock = DockStyle.Fill, Visible = false };
         _combat = new CombatPage(located) { Dock = DockStyle.Fill, Visible = false };
         var tabs = new FlowLayoutPanel
         {
-            Dock = DockStyle.Top,
-            AutoSize = true,
+            Dock = DockStyle.Fill,
             FlowDirection = FlowDirection.LeftToRight,
             WrapContents = false,
-            BackColor = Color.FromArgb(22, 24, 29),
+            BackColor = Ink,
+            Padding = new Padding(8, 6, 0, 0),
+            Margin = new Padding(0),
         };
         foreach (var tab in new[] { _queueTab, _farmTab, _combatTab })
         {
             tab.FlatStyle = FlatStyle.Flat;
-            tab.BackColor = Color.FromArgb(30, 33, 40);
-            tab.ForeColor = Color.FromArgb(230, 232, 238);
             tab.UseVisualStyleBackColor = false;
-            tab.FlatAppearance.BorderColor = Color.FromArgb(42, 46, 55);
+            tab.Font = Font;
+            tab.Height = 32;
+            tab.Width = TextRenderer.MeasureText(tab.Text, tab.Font).Width + 28;
+            tab.Margin = new Padding(0);
+            tab.FlatAppearance.BorderSize = 0;
+            tab.Controls.Add(new Panel { Height = 2, Dock = DockStyle.Bottom });
             tabs.Controls.Add(tab);
         }
+        var tabBar = new Panel { Dock = DockStyle.Top, Height = 40, BackColor = Ink };
+        tabBar.Controls.Add(tabs);
+        tabBar.Controls.Add(new Panel { Dock = DockStyle.Bottom, Height = 1, BackColor = Line });
         _queueTab.Click += (_, _) => ShowPage(ShellPage.Queue);
         _farmTab.Click += (_, _) => ShowPage(ShellPage.Farm);
         _combatTab.Click += (_, _) => ShowPage(ShellPage.Combat);
         Controls.Add(_queue);
         Controls.Add(_farm);
         Controls.Add(_combat);
-        Controls.Add(tabs);
+        Controls.Add(tabBar);
+        MarkTabs(ShellPage.Queue);
         _watch.Tick += WatchGame;
     }
 
@@ -100,6 +116,22 @@ internal sealed class MainForm : Form
         }
         else
             _queue.BringToFront();
+        MarkTabs(page);
+    }
+
+    private void MarkTabs(ShellPage page)
+    {
+        PaintTab(_queueTab, page == ShellPage.Queue);
+        PaintTab(_farmTab, page == ShellPage.Farm);
+        PaintTab(_combatTab, page == ShellPage.Combat);
+    }
+
+    private static void PaintTab(Button tab, bool on)
+    {
+        tab.BackColor = Ink;
+        tab.ForeColor = on ? InkText : Ash;
+        var bar = tab.Controls.OfType<Panel>().First();
+        bar.BackColor = on ? GreenLine : Ink;
     }
 
     protected override void OnShown(EventArgs e)
