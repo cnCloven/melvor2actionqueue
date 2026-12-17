@@ -119,6 +119,7 @@ sealed class QueueSession
     bool _watchCombat;
     string? _enemyStyle;
     string? _enemyId;
+    string? _retargetMiss;
     bool _slayerWaited;
     int _slayerNoted = -1;
     string? _seenFood;
@@ -620,13 +621,25 @@ sealed class QueueSession
             return;
         }
 
-        if (!string.Equals(_enemyId, picture.EnemyId, StringComparison.Ordinal) && order.Start && picture.AreaId != null && picture.EnemyId != null)
+        if (SlayerPlanner.SwitchTarget(_enemyId, picture.EnemyId))
         {
             _ignoreOwnStop = true;
+            var enemyId = picture.EnemyId!;
+            if (picture.AreaId == null || !CombatLive.SelectEnemy(game, picture.AreaId, enemyId) || !CombatLive.Start(game))
+            {
+                var note = "屠杀目标没有重新开始 " + enemyId;
+                if (_retargetMiss != note)
+                {
+                    _retargetMiss = note;
+                    _log.Line(note);
+                }
+
+                return;
+            }
+
+            _retargetMiss = null;
             _enemyStyle = picture.Style;
-            _enemyId = picture.EnemyId;
-            if (!CombatLive.SelectEnemy(game, picture.AreaId, picture.EnemyId) || !CombatLive.Start(game))
-                _log.Line("屠杀目标没有重新开始 " + picture.EnemyId);
+            _enemyId = enemyId;
             return;
         }
 

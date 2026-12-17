@@ -264,6 +264,9 @@ public static class SlayerPlanner
             return CombatOrderPlanner.Next(enemyStyle, enemyStyle, encounter, board, stocks, foods, foodId);
         return CombatOrderPlanner.Next(previousStyle, enemyStyle, encounter, board, stocks, foods, foodId);
     }
+
+    public static bool SwitchTarget(string? previousEnemyId, string? enemyId)
+        => !string.IsNullOrEmpty(enemyId) && !string.Equals(previousEnemyId, enemyId, StringComparison.Ordinal);
 }
 
 public static class CombatConfig

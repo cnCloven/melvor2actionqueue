@@ -356,6 +356,9 @@ public sealed class SlayerTests
         var same = SlayerPlanner.Follow("green", "blue", CombatStyle.Melee, CombatStyle.Melee, [CombatStyle.Melee], FullBoard(), Ready(), foods, "sushi");
         Assert.Null(same.LoadoutId);
         Assert.False(same.Start);
+        Assert.True(SlayerPlanner.SwitchTarget("green", "blue"));
+        Assert.False(SlayerPlanner.SwitchTarget("blue", "blue"));
+        Assert.False(SlayerPlanner.SwitchTarget("green", null));
 
         var held = CombatOrderPlanner.InterruptedSwap(false);
         Assert.False(held.Pause);
