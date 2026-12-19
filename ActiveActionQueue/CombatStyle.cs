@@ -304,7 +304,7 @@ public static class CombatPageEditor
         return string.Join("；", parts);
     }
 
-    public static EditResult TryAdd(QueuePlan plan, CombatCatalogFile? catalog, StyleBoard board, string? areaId, string? monsterId)
+    public static EditResult TryAdd(QueuePlan plan, CombatCatalogFile? catalog, StyleBoard board, string? areaId, string? monsterId, bool atFront = false, TaskProgress? held = null)
     {
         var area = catalog?.Areas.FirstOrDefault(item => item.Id == areaId);
         if (area == null || (!area.Dungeon && string.IsNullOrEmpty(monsterId)))
@@ -314,13 +314,16 @@ public static class CombatPageEditor
         if (reason != null)
             return EditResult.Fail(Note(catalog, board, areaId, monsterId));
         var next = plan.Copy();
-        next.Items.Add(new PlanItem
+        PlanEditor.Place(next, new[]
         {
-            ActionId = action,
-            AreaId = area.Id,
-            LoadoutId = null,
-            Stop = new StopSpec { Kind = StopKind.Exhaust },
-        });
+            new PlanItem
+            {
+                ActionId = action,
+                AreaId = area.Id,
+                LoadoutId = null,
+                Stop = new StopSpec { Kind = StopKind.Exhaust },
+            },
+        }, atFront, held);
         return EditResult.Done(next);
     }
 

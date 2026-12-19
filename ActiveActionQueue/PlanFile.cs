@@ -10,8 +10,51 @@ public sealed class PlanItem
     public string? AreaId { get; set; }
     public string? MasterId { get; set; }
     public StopSpec Stop { get; set; } = new();
+    public bool Shortage { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool Finished { get; set; }
+    public long? HeldDone { get; set; }
+    public long? HeldTarget { get; set; }
 
     public string RunKey => string.IsNullOrEmpty(MasterId) ? ActionId : "slayer:" + MasterId;
+}
+
+public enum QueueTone
+{
+    Pending,
+    Current,
+    Done,
+    Paused,
+    Shortage,
+}
+
+public readonly record struct Rgb(int R, int G, int B);
+
+public readonly record struct QueueMark(string Status, QueueTone Tone, Rgb Back, Rgb Fore);
+
+public static class QueueMarks
+{
+    public static readonly Rgb Paper = new(30, 33, 40);
+    public static readonly Rgb InkText = new(230, 232, 238);
+    public static readonly Rgb Ash = new(139, 145, 157);
+    public static readonly Rgb CurrentBack = new(26, 61, 46);
+    public static readonly Rgb PausedBack = new(61, 52, 32);
+    public static readonly Rgb ShortageBack = new(92, 32, 36);
+
+    public static QueueMark For(QueuePlan plan, int i)
+    {
+        var item = i >= 0 && i < plan.Items.Count ? plan.Items[i] : null;
+        var finished = item != null && (item.Finished || i < plan.Index);
+        if (plan.Paused && i == plan.Index && item is not { Finished: true })
+            return new QueueMark("暂停", QueueTone.Paused, PausedBack, InkText);
+        if (finished && item!.Shortage)
+            return new QueueMark("材料不够", QueueTone.Shortage, ShortageBack, InkText);
+        if (finished)
+            return new QueueMark("已结束", QueueTone.Done, Paper, Ash);
+        if (i == plan.Index)
+            return new QueueMark("当前", QueueTone.Current, CurrentBack, InkText);
+        return new QueueMark("未开始", QueueTone.Pending, Paper, InkText);
+    }
 }
 
 public sealed class QueuePlan
@@ -42,6 +85,10 @@ public sealed class QueuePlan
                     Level = item.Stop.Level,
                     Count = item.Stop.Count,
                 },
+                Shortage = item.Shortage,
+                Finished = item.Finished,
+                HeldDone = item.HeldDone,
+                HeldTarget = item.HeldTarget,
             });
         }
 
@@ -217,7 +264,7 @@ public sealed record EditResult(bool Ok, string? Error, QueuePlan? Plan)
 
 public static class PlanEditor
 {
-    public static EditResult TryAdd(QueuePlan disk, IReadOnlyList<CatalogNode>? catalog, string actionId, StopSpec stop, string? loadoutId = null, string? areaId = null)
+    public static EditResult TryAdd(QueuePlan disk, IReadOnlyList<CatalogNode>? catalog, string actionId, StopSpec stop, string? loadoutId = null, string? areaId = null, bool atFront = false, TaskProgress? held = null)
     {
         if (catalog == null)
             return EditResult.Fail("游戏还没报出动作");
@@ -226,8 +273,65 @@ public static class PlanEditor
         if (!KnownKind(stop.Kind))
             return EditResult.Fail("停止条件不认识");
         var next = disk.Copy();
-        next.Items.Add(new PlanItem { ActionId = actionId, LoadoutId = loadoutId, AreaId = areaId, Stop = stop });
+        Place(next, new[] { new PlanItem { ActionId = actionId, LoadoutId = loadoutId, AreaId = areaId, Stop = stop } }, atFront, held);
         return EditResult.Done(next);
+    }
+
+    public static void Place(QueuePlan plan, IReadOnlyList<PlanItem> items, bool atFront, TaskProgress? held = null)
+    {
+        if (atFront)
+        {
+            var cut = plan.Index < 0 ? 0 : plan.Index;
+            if (cut > plan.Items.Count)
+                cut = plan.Items.Count;
+            for (var i = 0; i < cut; i++)
+                plan.Items[i].Finished = true;
+            if (cut < plan.Items.Count && held is { Target: > 0 })
+            {
+                plan.Items[cut].HeldDone = held.Done;
+                plan.Items[cut].HeldTarget = held.Target;
+            }
+
+            plan.Items.InsertRange(0, items);
+            plan.Index = 0;
+            if (plan.Started)
+            {
+                plan.Paused = false;
+                plan.PauseReason = "";
+            }
+
+            return;
+        }
+
+        plan.Items.AddRange(items);
+    }
+
+    public static StopSpec HandStop(PlanItem item)
+    {
+        var stop = item.Stop;
+        if (stop.Kind != StopKind.CraftCount || item.HeldDone == null || item.HeldTarget is not long target || target <= 0)
+            return stop;
+        var left = target - Math.Max(0, item.HeldDone.Value);
+        if (left < 1)
+            left = 1;
+        if (left > int.MaxValue)
+            left = int.MaxValue;
+        return new StopSpec
+        {
+            Kind = stop.Kind,
+            ItemOrCurrencyId = stop.ItemOrCurrencyId,
+            Amount = stop.Amount,
+            SkillId = stop.SkillId,
+            Level = stop.Level,
+            Count = (int)left,
+        };
+    }
+
+    public static int NextOpen(QueuePlan plan, int index)
+    {
+        while (index >= 0 && index < plan.Items.Count && plan.Items[index].Finished)
+            index++;
+        return index;
     }
 
     public static bool ContainsLeaf(IReadOnlyList<CatalogNode> nodes, string id)

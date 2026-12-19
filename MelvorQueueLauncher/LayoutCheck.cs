@@ -81,7 +81,10 @@ internal static class LayoutCheck
             var level = All(form).First(control => control.Text == "等级");
             var count = All(form).First(control => control.Text == "次数");
             var forever = All(form).First(control => control.Text == "无限");
-            var add = All(form).First(control => control.Text == "添加");
+            if (All(form).Any(control => control.Text == "添加"))
+                return Fail("单独的添加还在");
+            var addFront = All(form).First(control => control.Text == "添加到队首");
+            var addBack = All(form).First(control => control.Text == "添加到队尾");
             if (start.Enabled)
                 return Fail("游戏没开时开始仍可点");
 
@@ -126,6 +129,10 @@ internal static class LayoutCheck
                 var bareLoad = All(bareForm).First(control => control.Text == "载入蓝图");
                 if (bareLoad.Enabled)
                     return Fail("没有目录时载入蓝图仍可点");
+                var bareFront = All(bareForm).First(control => control.Text == "添加到队首");
+                var bareBack = All(bareForm).First(control => control.Text == "添加到队尾");
+                if (bareFront.Enabled || bareBack.Enabled)
+                    return Fail("没有目录时添加仍可点");
                 if (All(bareForm).Any(control => control.Text == "启动器已运行"))
                     return Fail("有原因时仍显示启动器状态");
                 var bareClient = bareForm.RectangleToScreen(bareForm.ClientRectangle);
@@ -156,13 +163,16 @@ internal static class LayoutCheck
             if (FailIfNotExclusive(count, level, count, forever) is int exclusive && exclusive != 0)
                 return exclusive;
 
-            var addBounds = ScreenBounds(add);
-            if (!client.Contains(addBounds))
-                return Fail("添加超出窗口 " + addBounds + " client " + client);
+            var frontBounds = ScreenBounds(addFront);
+            var backBounds = ScreenBounds(addBack);
+            if (!client.Contains(frontBounds) || !client.Contains(backBounds))
+                return Fail("添加超出窗口 " + frontBounds + " " + backBounds + " client " + client);
             var grid = All(form).OfType<DataGridView>().First();
             var gridBounds = ScreenBounds(grid);
-            if (addBounds.Left < gridBounds.Right - 2 || addBounds.Top >= gridBounds.Bottom)
-                return Fail("添加不在表格右侧 " + addBounds + " grid " + gridBounds);
+            if (frontBounds.Left < gridBounds.Right - 2 || backBounds.Left < gridBounds.Right - 2 || frontBounds.Top >= gridBounds.Bottom || backBounds.Top >= gridBounds.Bottom)
+                return Fail("添加不在表格右侧 " + frontBounds + " " + backBounds + " grid " + gridBounds);
+            if (backBounds.Top < frontBounds.Bottom - 2)
+                return Fail("队尾不在队首下面");
             if (!client.Contains(foreverBounds))
                 return Fail("无限超出窗口 " + foreverBounds + " client " + client);
             if (All(form).Any(control => control.Text == "套用"))
@@ -183,8 +193,8 @@ internal static class LayoutCheck
                 return Fail("藏起来的子级仍把结束条件顶下去");
             if (level.Height + 1 < level.PreferredSize.Height)
                 return Fail("等级被压扁 " + level.Height + " < " + level.PreferredSize.Height);
-            if (add.Height + 1 < add.PreferredSize.Height)
-                return Fail("添加被压扁 " + add.Height + " < " + add.PreferredSize.Height);
+            if (addFront.Height + 1 < addFront.PreferredSize.Height || addBack.Height + 1 < addBack.PreferredSize.Height)
+                return Fail("添加被压扁 " + addFront.Height + " " + addBack.Height);
 
             for (var i = 0; i < skill.Items.Count; i++)
             {
@@ -226,7 +236,7 @@ internal static class LayoutCheck
                 return Fail("自动采集原料没有弓匠");
             skill.SelectedIndex = 0;
             Application.DoEvents();
-            if (add.Enabled)
+            if (addFront.Enabled || addBack.Enabled)
                 return Fail("没选到叶子时添加仍可点");
             var shaft = All(form).OfType<ComboBox>().First(box => box.Visible && box.Name != "ManualSkill");
             var shaftIndex = -1;
@@ -254,20 +264,20 @@ internal static class LayoutCheck
                 return Fail("总数量或总等级右侧没有输入框");
             if (visibleBoxes.Any(box => Beside(openBounds, box)))
                 return Fail("内置无限旁边不该有输入框");
-            if (add.Enabled)
+            if (addFront.Enabled || addBack.Enabled)
                 return Fail("总数量空着时添加仍可点");
             var totalBox = All(form).OfType<TextBox>().First(box => box.Visible && Beside(totalBounds, ScreenBounds(box)));
             totalBox.Text = "0";
             Application.DoEvents();
-            if (add.Enabled)
+            if (addFront.Enabled || addBack.Enabled)
                 return Fail("总数量为 0 时添加仍可点");
             if (FailIfNotExclusive(grade, total, grade, open) is int builtinExclusive && builtinExclusive != 0)
                 return builtinExclusive;
             ((RadioButton)open).PerformClick();
             Application.DoEvents();
-            if (!add.Enabled)
+            if (!addFront.Enabled || !addBack.Enabled)
                 return Fail("无限不能添加");
-            ((Button)add).PerformClick();
+            ((Button)addBack).PerformClick();
             Application.DoEvents();
             var written = PlanStore.Read(Path.Combine(mod, "plans.json"));
             if (written == null || written.Items.Count != 1 || written.Items[0].ActionId != "MelvorBase:ArrowShaft" || written.Items[0].Stop.Kind != StopKind.Forever)

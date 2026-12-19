@@ -127,6 +127,13 @@ public static class ProgressMath
         return (int)(progress.Done * 100 / progress.Target);
     }
 
+    public static TaskProgress? Resume(TaskProgress? live, long? heldDone, long? heldTarget, bool addHeld)
+    {
+        if (!addHeld || heldDone == null || heldTarget == null || heldTarget <= 0)
+            return live;
+        return new TaskProgress { Done = heldDone.Value + (live?.Done ?? 0), Target = heldTarget.Value };
+    }
+
     public static string? PercentLabel(TaskProgress? progress)
     {
         var percent = Percent(progress);

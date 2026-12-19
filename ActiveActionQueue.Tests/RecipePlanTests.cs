@@ -720,6 +720,16 @@ public class RecipePlanTests
     }
 
     [Fact]
+    public void RecipeUnavailable_IncludesRequirementsUnmet_ButNotGathering()
+    {
+        Assert.True(StartGate.RecipeUnavailable(canMake: true, requirementsMet: false, gatheringTarget: false));
+        Assert.True(StartGate.RecipeUnavailable(canMake: false, requirementsMet: true, gatheringTarget: false));
+        Assert.False(StartGate.RecipeUnavailable(canMake: true, requirementsMet: true, gatheringTarget: false));
+        Assert.False(StartGate.RecipeUnavailable(canMake: null, requirementsMet: null, gatheringTarget: false));
+        Assert.False(StartGate.RecipeUnavailable(canMake: true, requirementsMet: false, gatheringTarget: true));
+    }
+
+    [Fact]
     public void BuiltinAdd_TotalCount_QueuesUpstreamBeforeTheProduct()
     {
         var book = new List<RecipeDef>
@@ -747,6 +757,21 @@ public class RecipePlanTests
         Assert.Equal(2, edited.Plan.Items.Last().Stop.Count);
         Assert.Contains(bring, item => item.Name == "羽毛");
         Assert.Equal(2, plan.Items.Count);
+
+        var front = BuiltinApply.TryAddExpanded(plan, catalog, book, "MelvorBase:IronArrows", BuiltinStopChoice.TotalCount, "5", out _, atFront: true);
+        Assert.True(front.Ok, front.Error);
+        Assert.Equal(0, front.Plan!.Index);
+        Assert.True(front.Plan.Started);
+        Assert.Equal(1, plan.Index);
+        var ids = front.Plan.Items.Select(item => item.ActionId).ToList();
+        Assert.True(ids.IndexOf("MelvorBase:NormalTree") < ids.IndexOf("MelvorBase:IronArrows"));
+        Assert.Equal("MelvorBase:IronArrows", ids[ids.IndexOf("keep") - 1]);
+        Assert.Equal(new[] { "keep", "stay" }, ids.TakeLast(2).ToArray());
+
+        var refused = BuiltinApply.TryAddExpanded(plan, null, book, "MelvorBase:IronArrows", BuiltinStopChoice.TotalCount, "5", out _, atFront: true);
+        Assert.False(refused.Ok);
+        Assert.Equal(2, plan.Items.Count);
+        Assert.Equal(1, plan.Index);
     }
 
     [Fact]

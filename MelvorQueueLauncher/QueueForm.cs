@@ -18,7 +18,6 @@ internal sealed class QueueForm : UserControl
     private static readonly Color InkText = Color.FromArgb(230, 232, 238);
     private static readonly Color Ash = Color.FromArgb(139, 145, 157);
     private static readonly Color CurrentGreen = Color.FromArgb(26, 61, 46);
-    private static readonly Color PausedAmber = Color.FromArgb(61, 52, 32);
     private static readonly Font UiFont = new("Microsoft YaHei UI", 10F);
     private static readonly Font MonoFont = OpenMono();
 
@@ -46,7 +45,8 @@ internal sealed class QueueForm : UserControl
     private readonly RadioButton _exhaustRadio = new() { Text = "耗尽" };
     private readonly RadioButton _combatRadio = new() { Text = "耗尽" };
     private readonly RadioButton _foreverRadio = new() { Text = "无限" };
-    private readonly Button _add = new() { Text = "添加" };
+    private readonly Button _addFront = new() { Text = "添加到队首" };
+    private readonly Button _addBack = new() { Text = "添加到队尾" };
     private readonly Button _config = new() { Text = "战斗配置", AutoSize = true, Visible = false };
     private readonly Label _fightNote = new() { AutoSize = true, Visible = false, MaximumSize = new Size(260, 0) };
     private readonly FlowLayoutPanel _configBox = new();
@@ -186,9 +186,16 @@ internal sealed class QueueForm : UserControl
         _endBox.Controls.Add(_materialGroup, 0, 1);
         _endBox.Controls.Add(_builtinGroup, 0, 1);
         _endBox.Controls.Add(_combatGroup, 0, 1);
-        _add.Dock = DockStyle.Fill;
-        _add.Margin = new Padding(0);
-        _endBox.Controls.Add(_add, 0, 2);
+        var addBox = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2, Margin = new Padding(0) };
+        addBox.RowStyles.Add(new RowStyle(SizeType.Percent, 50));
+        addBox.RowStyles.Add(new RowStyle(SizeType.Percent, 50));
+        _addFront.Dock = DockStyle.Fill;
+        _addBack.Dock = DockStyle.Fill;
+        _addFront.Margin = new Padding(0, 0, 0, 4);
+        _addBack.Margin = new Padding(0);
+        addBox.Controls.Add(_addFront, 0, 0);
+        addBox.Controls.Add(_addBack, 0, 1);
+        _endBox.Controls.Add(addBox, 0, 2);
 
         var topBar = new TableLayoutPanel
         {
@@ -285,7 +292,8 @@ internal sealed class QueueForm : UserControl
                 return;
             SetMode(_builtinToggle.Checked);
         };
-        _add.Click += (_, _) => AddSelected();
+        _addFront.Click += (_, _) => AddSelected(true);
+        _addBack.Click += (_, _) => AddSelected(false);
         _start.Click += (_, _) => StartQueue();
         _clear.Click += (_, _) => ClearQueue();
         _saveBlueprint.Click += (_, _) => SaveBlueprint();
@@ -345,7 +353,8 @@ internal sealed class QueueForm : UserControl
         for (var i = 0; i < group.RowStyles.Count; i++)
             options += (int)Math.Ceiling(group.RowStyles[i].Height);
         _endBox.RowStyles[1] = new RowStyle(SizeType.Absolute, Math.Max(1, options));
-        _endBox.RowStyles[2] = new RowStyle(SizeType.Absolute, Math.Max(1, _add.PreferredSize.Height + _add.Margin.Vertical));
+        var addHeight = _addFront.PreferredSize.Height + _addFront.Margin.Vertical + _addBack.PreferredSize.Height + _addBack.Margin.Vertical;
+        _endBox.RowStyles[2] = new RowStyle(SizeType.Absolute, Math.Max(1, addHeight));
     }
 
     private static void FitOptionRows(TableLayoutPanel column)
@@ -414,7 +423,7 @@ internal sealed class QueueForm : UserControl
         _combatGroup.BackColor = Ink;
         _builtinToggle.BackColor = Ink;
         _builtinToggle.ForeColor = InkText;
-        foreach (var button in new[] { _start, _clear, _saveBlueprint, _loadBlueprint, _add, _config })
+        foreach (var button in new[] { _start, _clear, _saveBlueprint, _loadBlueprint, _addFront, _addBack, _config })
         {
             button.FlatStyle = FlatStyle.Flat;
             button.BackColor = Paper;
@@ -424,9 +433,12 @@ internal sealed class QueueForm : UserControl
             button.Font = UiFont;
         }
 
-        _add.BackColor = InkText;
-        _add.ForeColor = Ink;
-        _add.FlatAppearance.BorderColor = InkText;
+        _addFront.BackColor = InkText;
+        _addFront.ForeColor = Ink;
+        _addFront.FlatAppearance.BorderColor = InkText;
+        _addBack.BackColor = InkText;
+        _addBack.ForeColor = Ink;
+        _addBack.FlatAppearance.BorderColor = InkText;
 
     }
 
@@ -841,7 +853,8 @@ internal sealed class QueueForm : UserControl
 
         for (var i = 0; i < plan.Items.Count; i++)
         {
-            var mark = StatusMark(plan, i);
+            var painted = QueueMarks.For(plan, i);
+            var mark = painted.Status;
             var item = plan.Items[i];
             var combat = CombatFiles.Read(Path.Combine(_location.ModDirectory ?? "", "combat-catalog.json"));
             var masters = SlayerFiles.Read(Path.Combine(_location.ModDirectory ?? "", "slayer-masters.json"));
@@ -852,13 +865,8 @@ internal sealed class QueueForm : UserControl
             row.Cells[UpColumn].Value = i > 0 ? "↑" : "";
             row.Cells[DownColumn].Value = i < plan.Items.Count - 1 ? "↓" : "";
             row.Cells[DeleteColumn].Value = "✕";
-            var back = mark switch
-            {
-                "当前" => CurrentGreen,
-                "暂停" => PausedAmber,
-                _ => Paper,
-            };
-            var fore = mark == "已结束" ? Ash : InkText;
+            var back = Color.FromArgb(painted.Back.R, painted.Back.G, painted.Back.B);
+            var fore = Color.FromArgb(painted.Fore.R, painted.Fore.G, painted.Fore.B);
             row.DefaultCellStyle.BackColor = back;
             row.DefaultCellStyle.ForeColor = fore;
             row.DefaultCellStyle.SelectionBackColor = SelectedTone(back);
@@ -971,15 +979,6 @@ internal sealed class QueueForm : UserControl
         }
     }
 
-    private static string StatusMark(QueuePlan plan, int i)
-    {
-        if (plan.Paused && i == plan.Index)
-            return "暂停";
-        if (i < plan.Index)
-            return "已结束";
-        return i == plan.Index ? "当前" : "未开始";
-    }
-
     private List<int> SelectedIndices()
     {
         var indices = new List<int>();
@@ -1081,7 +1080,8 @@ internal sealed class QueueForm : UserControl
         var leaf = SelectedLeaf();
         var addReady = leaf?.Id != QueueSlayer.WaitingId && leaf != null && EndConditionFilled();
         var state = QueueUiState.Create(_location, _catalog != null, addReady, false, loaderReady);
-        _add.Enabled = state.AddEnabled;
+        _addFront.Enabled = state.AddEnabled;
+        _addBack.Enabled = state.AddEnabled;
         _loadBlueprint.Enabled = _catalog != null && loaderReady;
         if (!string.IsNullOrEmpty(state.Reason))
             SetDetail(state.Reason);
@@ -1155,7 +1155,7 @@ internal sealed class QueueForm : UserControl
         }
     }
 
-    private void AddSelected()
+    private void AddSelected(bool atFront)
     {
         var plan = ReadPlan();
         if (plan == null || _location.ModDirectory == null)
@@ -1164,6 +1164,7 @@ internal sealed class QueueForm : UserControl
         if (_catalog == null || leaf == null)
             return;
         EditResult edited;
+        var held = atFront ? ProgressStore.Read(Path.Combine(_location.ModDirectory, "progress.json")) : null;
         var skillId = SelectedNode(0)?.Id;
         if (skillId == QueueSkills.Combat || skillId == QueueSkills.Slayer)
         {
@@ -1172,7 +1173,7 @@ internal sealed class QueueForm : UserControl
             if (skillId == QueueSkills.Slayer)
             {
                 var masters = SlayerFiles.Read(Path.Combine(_location.ModDirectory, "slayer-masters.json"));
-                edited = QueueSlayer.TryAdd(plan, masters, combat, board, leaf.Id);
+                edited = QueueSlayer.TryAdd(plan, masters, combat, board, leaf.Id, atFront, held);
             }
             else
             {
@@ -1186,7 +1187,7 @@ internal sealed class QueueForm : UserControl
                     monsterId = null;
                 }
 
-                edited = CombatPageEditor.TryAdd(plan, combat, board, areaId, monsterId);
+                edited = CombatPageEditor.TryAdd(plan, combat, board, areaId, monsterId, atFront, held);
             }
         }
         else if (_builtinMode)
@@ -1198,7 +1199,7 @@ internal sealed class QueueForm : UserControl
             }
 
             var listed = BuiltinApply.ListedAction(_book, SelectedNode(0)?.Id, leaf.Id);
-            edited = BuiltinApply.TryAddExpanded(plan, _catalog, _book, listed, choice, BuiltinNumber(), out var bring);
+            edited = BuiltinApply.TryAddExpanded(plan, _catalog, _book, listed, choice, BuiltinNumber(), out var bring, atFront, held);
             if (edited.Ok)
                 SetDetail(bring.Count == 0 ? "" : string.Join("，", bring.Select(item => "自备 " + item.Name + " " + item.Quantity)));
         }
@@ -1218,7 +1219,9 @@ internal sealed class QueueForm : UserControl
                 leaf.Id,
                 stop,
                 combat ? SelectedNode(1)?.Id : null,
-                combat ? SelectedNode(3)?.Id ?? leaf.Id : null);
+                combat ? SelectedNode(3)?.Id ?? leaf.Id : null,
+                atFront,
+                held);
         }
         if (!edited.Ok || edited.Plan == null)
         {

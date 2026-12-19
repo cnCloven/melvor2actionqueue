@@ -559,7 +559,7 @@ public static class QueueSlayer
         return StyleFight.SwitchLine(style, board, catalog);
     }
 
-    public static EditResult TryAdd(QueuePlan plan, SlayerMastersFile? masters, CombatCatalogFile? catalog, StyleBoard board, string? masterId)
+    public static EditResult TryAdd(QueuePlan plan, SlayerMastersFile? masters, CombatCatalogFile? catalog, StyleBoard board, string? masterId, bool atFront = false, TaskProgress? held = null)
     {
         if (masterId == WaitingId)
             return EditResult.Fail(WaitingLabel);
@@ -572,14 +572,17 @@ public static class QueueSlayer
         if (reason != null)
             return EditResult.Fail(reason);
         var next = plan.Copy();
-        next.Items.Add(new PlanItem
+        PlanEditor.Place(next, new[]
         {
-            MasterId = master.Id,
-            ActionId = "",
-            AreaId = null,
-            LoadoutId = null,
-            Stop = new StopSpec { Kind = StopKind.Exhaust },
-        });
+            new PlanItem
+            {
+                MasterId = master.Id,
+                ActionId = "",
+                AreaId = null,
+                LoadoutId = null,
+                Stop = new StopSpec { Kind = StopKind.Exhaust },
+            },
+        }, atFront, held);
         return EditResult.Done(next);
     }
 

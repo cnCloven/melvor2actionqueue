@@ -115,6 +115,7 @@ sealed class QueueSession
     bool _met;
     bool _stopped;
     bool _ignoreOwnStop;
+    int _ignoreOwnStopFrame;
     bool _bankFullArmed;
     bool _watchCombat;
     string? _enemyStyle;
@@ -136,6 +137,10 @@ sealed class QueueSession
     string? _lastViewBeat;
     StopKind _progressKind;
     ProgressSample? _progressSample;
+    long? _heldDone;
+    long? _heldTarget;
+    bool _heldAdds;
+    bool _ignoreReplaceStop;
     long? _progressDone;
     long? _progressTarget;
 
@@ -244,6 +249,7 @@ sealed class QueueSession
             _loop.CancelArm();
             _stopped = false;
             _met = false;
+            _ignoreOwnStop = false;
         }
         if (_armingId != null && game != null && LiveWorld.CurrentRunning(game, _armingId))
         {
@@ -267,7 +273,12 @@ sealed class QueueSession
         _slayerWaited = false;
         if (_watchCombat && !offline && game != null && CombatItem(plan) is PlanItem fighting)
             WatchCombat(game, planPath, plan, fighting);
+        if (_stopped && _watchCombat && game != null && LiveWorld.CurrentRunning(game, CurrentId(plan)))
+            _stopped = false;
 
+        var materialsShort = false;
+        if (_stopped && !_met && game != null && plan.Index >= 0 && plan.Index < plan.Items.Count && MaterialSkip.Counts(plan.Items[plan.Index]))
+            materialsShort = LiveStop.RecipeBlocked(game, plan.Items[plan.Index].ActionId);
         var view = new LoopView
         {
             SaveLoaded = true,
@@ -276,6 +287,7 @@ sealed class QueueSession
             CurrentRunning = LiveWorld.CurrentRunning(game, CurrentId(plan)),
             ConditionMet = _met,
             ActionStopped = _stopped,
+            MaterialsShort = materialsShort,
         };
         if (_frame % 300 == 0)
         {
@@ -348,11 +360,15 @@ sealed class QueueSession
             ProgressStore.Clear(ProgressPath());
         }
 
+        if (_ignoreReplaceStop && LiveWorld.CurrentRunning(game, CurrentId(plan)))
+            _ignoreReplaceStop = false;
+        if (outcome.Replace && outcome.StopCurrent)
+            _ignoreReplaceStop = true;
         if (outcome.StopCurrent)
         {
             CurrentStop.Apply(
                 outcome,
-                () => _ignoreOwnStop = true,
+                IgnoreOwnStop,
                 () =>
                 {
                     LiveStop.ClearLevelWatch();
@@ -362,7 +378,7 @@ sealed class QueueSession
         }
         else if (outcome.Replace)
         {
-            _ignoreOwnStop = true;
+            IgnoreOwnStop();
             LiveStop.ClearLevelWatch();
             DisarmProgress(true);
         }
@@ -385,77 +401,117 @@ sealed class QueueSession
             LiveStop.ClearLevelWatch();
         }
 
-        if (outcome.Start && outcome.ActionId != null && outcome.Stop != null && game != null && CombatItem(plan) is PlanItem combatItem)
+        MaterialSkip.NoteStop(plan, beforeIndex, outcome);
+        if (outcome.Start && outcome.ActionId != null && outcome.Stop != null && game != null)
         {
-            BeginCombat(game, planPath, plan, combatItem);
-        }
-        else if (outcome.Start && outcome.ActionId != null && outcome.Stop != null && game != null)
-        {
-            var staleStatus = Path.Combine(_directory, "status.txt");
-            if (File.Exists(staleStatus))
-                File.Delete(staleStatus);
-            _armingId = outcome.ActionId;
-            var handOk = LiveStop.TryHand(game, outcome.ActionId, outcome.Stop, MarkMet, _log);
-            if (!handOk)
-                _log.Line("设停止条件失败，仍切换动作");
-            var carriedOver = outcome.Stop.Kind == StopKind.CraftCount;
-            if (outcome.Stop.Kind == StopKind.Quantity && !handOk)
-            {
-                _armingId = null;
-                _met = false;
-                _log.Line("银行数量读不到，没有开始 " + outcome.ActionId);
-            }
-            else if (!carriedOver && outcome.Stop.Kind != StopKind.Quantity && (LiveWorld.IsConditionAlreadyMet(game) || LiveStop.LevelReached(game)))
-            {
-                _armingId = null;
-                LiveWorld.ForceStopCurrent(game);
-                MarkMet(true);
-                MarkStopped();
-                LiveStop.ClearLevelWatch();
-            }
-            else if (!LiveStop.TryStart(game, _start, outcome.ActionId, _log))
-            {
-                if (LiveWorld.CurrentRunning(game, outcome.ActionId))
-                {
-                    _log.Line("TryStart 返回 false，但动作已经在跑");
-                    NoteRunning(game, plan, handOk);
-                }
-                else
-                {
-                    _armingId = null;
-                    _met = false;
-                    _heldId = outcome.ActionId;
-                    _heldHandOk = handOk;
-                    _heldStamp = File.Exists(planPath) ? File.GetLastWriteTimeUtc(planPath) : DateTime.MinValue;
-                    var why = LiveStop.LastStartMissingMaterials ? "材料不够，游戏拒绝开始这项，没有切换。" : "游戏拒绝开始这项，没有切换。";
-                    File.WriteAllText(Path.Combine(_directory, "status.txt"), why);
-                    _log.Line("TryStart 返回 false，点开始会再试 " + outcome.ActionId);
-                }
-            }
-            else
-            {
-                var statusPath = Path.Combine(_directory, "status.txt");
-                if (File.Exists(statusPath))
-                    File.Delete(statusPath);
-                LiveStop.WatchStopped(game, outcome.ActionId, MarkStopped, _log);
-                _bankFullArmed = outcome.Stop.Kind == StopKind.BankFull;
-                var owned = handOk;
-                if (outcome.Stop.Kind is StopKind.CraftCount or StopKind.Exhaust)
-                    owned = LiveStop.TryHand(game, outcome.ActionId, outcome.Stop, MarkMet, _log);
-                ArmProgress(game, outcome.ActionId, outcome.Stop, owned && !LiveStop.LevelWatching);
-            }
+            MaterialSkip.Walk(plan, _loop, _ => TryCraft(game, planPath, plan));
+            if (CombatItem(plan) is PlanItem combatItem)
+                BeginCombat(game, planPath, plan, combatItem);
         }
 
         if (outcome.Paused && !_slayerWaited)
             plan.PauseReason = "";
-        if (plan.Index != beforeIndex || plan.Paused != beforePaused || plan.PauseReason != beforeReason)
+        if (plan.Index != beforeIndex || plan.Paused != beforePaused || plan.PauseReason != beforeReason || ShortageChanged(plan, planPath))
         {
             var latest = PlanStore.Read(planPath) ?? plan;
             latest.Index = plan.Index;
             latest.Paused = plan.Paused;
             latest.PauseReason = plan.PauseReason;
+            for (var i = 0; i < plan.Items.Count && i < latest.Items.Count; i++)
+            {
+                if (latest.Items[i].RunKey == plan.Items[i].RunKey)
+                    latest.Items[i].Shortage = plan.Items[i].Shortage;
+            }
+
             PlanStore.Write(planPath, latest);
         }
+    }
+
+    StartAnswer TryCraft(object game, string planPath, QueuePlan plan)
+    {
+        if (plan.Index < 0 || plan.Index >= plan.Items.Count)
+            return StartAnswer.Refused;
+        var item = plan.Items[plan.Index];
+        var staleStatus = Path.Combine(_directory, "status.txt");
+        if (File.Exists(staleStatus))
+            File.Delete(staleStatus);
+        _armingId = item.ActionId;
+        var handStop = PlanEditor.HandStop(item);
+        var handOk = LiveStop.TryHand(game, item.ActionId, handStop, MarkMet, _log);
+        if (!handOk)
+            _log.Line("设停止条件失败，仍切换动作");
+        var carriedOver = item.Stop.Kind == StopKind.CraftCount;
+        if (item.Stop.Kind == StopKind.Quantity && !handOk)
+        {
+            _armingId = null;
+            _met = false;
+            _log.Line("银行数量读不到，没有开始 " + item.ActionId);
+            return StartAnswer.Refused;
+        }
+
+        if (!carriedOver && item.Stop.Kind != StopKind.Quantity && (LiveWorld.IsConditionAlreadyMet(game) || LiveStop.LevelReached(game)))
+        {
+            _armingId = null;
+            LiveWorld.ForceStopCurrent(game);
+            MarkMet(true);
+            MarkStopped();
+            LiveStop.ClearLevelWatch();
+            return StartAnswer.Started;
+        }
+
+        if (!LiveStop.TryStart(game, _start, item.ActionId, _log))
+        {
+            if (LiveWorld.CurrentRunning(game, item.ActionId))
+            {
+                _log.Line("TryStart 返回 false，但动作已经在跑");
+                NoteRunning(game, plan, handOk);
+                return StartAnswer.Started;
+            }
+
+            if (LiveStop.LastStartRecipeUnavailable && MaterialSkip.Counts(item))
+            {
+                _armingId = null;
+                return StartAnswer.Missing;
+            }
+            _armingId = null;
+            _met = false;
+            _heldId = item.ActionId;
+            _heldHandOk = handOk;
+            _heldStamp = File.Exists(planPath) ? File.GetLastWriteTimeUtc(planPath) : DateTime.MinValue;
+            var why = LiveStop.LastStartMissingMaterials
+                ? "材料不够，游戏拒绝开始这项，没有切换。"
+                : LiveStop.LastStartRecipeUnavailable
+                    ? "配方条件不满足，游戏拒绝开始这项，没有切换。"
+                    : "游戏拒绝开始这项，没有切换。";
+            File.WriteAllText(Path.Combine(_directory, "status.txt"), why);
+            _log.Line("TryStart 返回 false，点开始会再试 " + item.ActionId);
+            return StartAnswer.Refused;
+        }
+
+        var statusPath = Path.Combine(_directory, "status.txt");
+        if (File.Exists(statusPath))
+            File.Delete(statusPath);
+        LiveStop.WatchStopped(game, item.ActionId, MarkStopped, _log);
+        _bankFullArmed = item.Stop.Kind == StopKind.BankFull;
+        var owned = handOk;
+        if (item.Stop.Kind is StopKind.CraftCount or StopKind.Exhaust)
+            owned = LiveStop.TryHand(game, item.ActionId, handStop, MarkMet, _log);
+        ArmProgress(game, item, owned && !LiveStop.LevelWatching);
+        return StartAnswer.Started;
+    }
+
+    static bool ShortageChanged(QueuePlan plan, string planPath)
+    {
+        var disk = PlanStore.Read(planPath);
+        if (disk == null || disk.Items.Count != plan.Items.Count)
+            return true;
+        for (var i = 0; i < plan.Items.Count; i++)
+        {
+            if (disk.Items[i].RunKey == plan.Items[i].RunKey && disk.Items[i].Shortage != plan.Items[i].Shortage)
+                return true;
+        }
+
+        return false;
     }
 
     internal static bool ShouldFindGame(int frame, bool saveWasLoaded)
@@ -532,9 +588,7 @@ sealed class QueueSession
         {
             if (!_met)
                 _log.Line("战斗耗尽");
-            _met = true;
-            if (!_stopped)
-                LiveWorld.ForceStopCurrent(game);
+            FinishCombat(game, plan);
             return;
         }
 
@@ -549,7 +603,7 @@ sealed class QueueSession
 
         if (!string.IsNullOrEmpty(order.LoadoutId) && CombatLive.CurrentLoadoutId(game) != order.LoadoutId)
         {
-            _ignoreOwnStop = true;
+            IgnoreOwnStop();
             CombatLive.SwapLoadout(game, order.LoadoutId);
             _enemyStyle = live;
             var restarted = CombatLive.SelectEnemy(game, item.AreaId!, item.ActionId) && CombatLive.Start(game);
@@ -563,6 +617,8 @@ sealed class QueueSession
                 return;
             }
 
+            _ignoreOwnStop = false;
+            _stopped = false;
             _log.Line("换成装备栏 " + order.LoadoutId);
             return;
         }
@@ -584,7 +640,7 @@ sealed class QueueSession
         if (order.Pause && order.Reason == SlayerWait.Reason)
         {
             _slayerWaited = true;
-            _ignoreOwnStop = true;
+            IgnoreOwnStop();
             _stopped = false;
             plan.Paused = true;
             plan.PauseReason = SlayerWait.Reason;
@@ -596,8 +652,7 @@ sealed class QueueSession
         if (order.Done)
         {
             _met = true;
-            if (!_stopped)
-                LiveWorld.ForceStopCurrent(game);
+            FinishCombat(game, plan);
             return;
         }
 
@@ -611,19 +666,25 @@ sealed class QueueSession
 
         if (!string.IsNullOrEmpty(order.LoadoutId) && CombatLive.CurrentLoadoutId(game) != order.LoadoutId)
         {
-            _ignoreOwnStop = true;
+            IgnoreOwnStop();
             CombatLive.SwapLoadout(game, order.LoadoutId);
             _enemyStyle = picture.Style;
             _enemyId = picture.EnemyId;
             var restarted = picture.AreaId != null && picture.EnemyId != null && CombatLive.SelectEnemy(game, picture.AreaId, picture.EnemyId) && CombatLive.Start(game);
             if (!CombatOrderPlanner.InterruptedSwap(restarted).Start)
+            {
                 _log.Line("换页后没有重新开始 " + item.MasterId);
+                return;
+            }
+
+            _ignoreOwnStop = false;
+            _stopped = false;
             return;
         }
 
         if (SlayerPlanner.SwitchTarget(_enemyId, picture.EnemyId))
         {
-            _ignoreOwnStop = true;
+            IgnoreOwnStop();
             var enemyId = picture.EnemyId!;
             if (picture.AreaId == null || !CombatLive.SelectEnemy(game, picture.AreaId, enemyId) || !CombatLive.Start(game))
             {
@@ -637,6 +698,8 @@ sealed class QueueSession
                 return;
             }
 
+            _ignoreOwnStop = false;
+            _stopped = false;
             _retargetMiss = null;
             _enemyStyle = picture.Style;
             _enemyId = enemyId;
@@ -681,6 +744,7 @@ sealed class QueueSession
             CombatLive.SwapLoadout(game, order.LoadoutId);
         if (order.FoodId != null)
             CombatLive.SelectFood(game, order.FoodId);
+        _armingId = picture.EnemyId;
         if (picture.AreaId == null || picture.EnemyId == null || !CombatLive.SelectEnemy(game, picture.AreaId, picture.EnemyId) || !CombatLive.Start(game))
         {
             _armingId = null;
@@ -691,6 +755,8 @@ sealed class QueueSession
             return;
         }
 
+        _ignoreOwnStop = false;
+        _stopped = false;
         LiveStop.WatchStopped(game, item.RunKey, MarkStopped, _log);
         _watchCombat = true;
         _enemyStyle = picture.Style;
@@ -838,14 +904,36 @@ sealed class QueueSession
             _met = true;
     }
 
+    void IgnoreOwnStop()
+    {
+        _ignoreOwnStop = true;
+        _ignoreOwnStopFrame = _frame;
+    }
+
+    void FinishCombat(object game, QueuePlan plan)
+    {
+        _met = true;
+        if (_stopped)
+            return;
+        LiveWorld.ForceStopCurrent(game);
+        if (!LiveWorld.CurrentRunning(game, CurrentId(plan)))
+        {
+            _ignoreOwnStop = false;
+            _stopped = true;
+        }
+    }
+
     void MarkStopped()
     {
         if (_armingId != null)
             return;
+        if (_ignoreReplaceStop)
+            return;
         if (_ignoreOwnStop)
         {
             _ignoreOwnStop = false;
-            return;
+            if (OwnStop.Ignores(_ignoreOwnStopFrame, _frame))
+                return;
         }
 
         _stopped = true;
@@ -864,7 +952,7 @@ sealed class QueueSession
         {
             LiveStop.WatchStopped(game, actionId, MarkStopped, _log);
             if (!_progressArmed)
-                ArmProgress(game, actionId, plan.Items[plan.Index].Stop, handOk);
+                ArmProgress(game, plan.Items[plan.Index], handOk);
         }
 
         _heldId = null;
@@ -872,16 +960,20 @@ sealed class QueueSession
 
     string ProgressPath() => Path.Combine(_directory, "progress.json");
 
-    void ArmProgress(object game, string actionId, StopSpec stop, bool handOk)
+    void ArmProgress(object game, PlanItem item, bool handOk)
     {
+        var stop = item.Stop;
         _progressArmed = true;
         _progressGameOwns = handOk && !LiveStop.LevelWatching;
         _progressKind = stop.Kind;
-        _progressSample = LiveProgress.Capture(game, actionId, stop);
-        _log.Line("进度 " + stop.Kind + " owns=" + _progressGameOwns + " base=" + (_progressSample.CountBaseline?.ToString() ?? _progressSample.StockBaseline?.ToString() ?? "-") + " event=" + (_progressSample.Counter == null ? "none" : "on") + " " + (_progressSample.Counter?.Detail ?? ""));
+        _heldDone = item.HeldDone;
+        _heldTarget = item.HeldTarget;
+        _heldAdds = stop.Kind is StopKind.CraftCount or StopKind.Exhaust;
+        _progressSample = LiveProgress.Capture(game, item.ActionId, stop);
+        _log.Line("进度 " + stop.Kind + " owns=" + _progressGameOwns + " base=" + (_progressSample.CountBaseline?.ToString() ?? _progressSample.StockBaseline?.ToString() ?? "-") + " 已做=" + (_heldDone?.ToString() ?? "-") + "/" + (_heldTarget?.ToString() ?? "-") + " event=" + (_progressSample.Counter == null ? "none" : "on") + " " + (_progressSample.Counter?.Detail ?? ""));
         if (stop.Kind == StopKind.CraftCount)
-            LiveStop.LogProducts(game, actionId, "开始前", _log);
-        PublishProgress(CurrentProgress(game));
+            LiveStop.LogProducts(game, item.ActionId, "开始前", _log);
+        PublishProgress(ShownProgress(CurrentProgress(game)));
     }
 
     TaskProgress? CurrentProgress(object? game)
@@ -891,13 +983,16 @@ sealed class QueueSession
         return _progressSample == null ? null : LiveProgress.Measure(_progressKind, _progressSample);
     }
 
+    TaskProgress? ShownProgress(TaskProgress? live)
+        => ProgressMath.Resume(live, _heldDone, _heldTarget, _heldAdds);
+
     bool ConsumeProgressStop(object? game)
     {
         if (!_progressArmed || game == null)
             return false;
         if (_progressKind != StopKind.Quantity && _progressSample == null)
             return false;
-        var progress = CurrentProgress(game);
+        var progress = ShownProgress(CurrentProgress(game));
         PublishProgress(progress);
         if (!ProgressMath.ShouldForceStop(_progressGameOwns, progress))
             return false;
@@ -909,6 +1004,9 @@ sealed class QueueSession
     {
         _progressArmed = false;
         _progressSample = null;
+        _heldDone = null;
+        _heldTarget = null;
+        _heldAdds = false;
         if (clearFile)
             PublishProgress(null);
     }
@@ -1874,11 +1972,58 @@ static class LiveStop
         }
     }
 
+    internal static bool RecipeBlocked(object game, string actionId)
+    {
+        foreach (var entity in EnumerateEntities(game))
+        {
+            if (entity == null)
+                continue;
+            var component = FindActionComponent(entity, actionId);
+            if (component == null)
+                continue;
+            var recipe = ProbeRecipe(component, actionId);
+            return StartGate.RecipeUnavailable(recipe.CanMake, recipe.RequirementsMet, gatheringTarget: false);
+        }
+
+        return false;
+    }
+
+    static (bool? CanMake, bool? RequirementsMet) ProbeRecipe(object component, string actionId)
+    {
+        if (component.GetType().GetProperty("ActiveRecipes")?.GetValue(component) is not System.Collections.IEnumerable activeRecipes)
+            return (null, null);
+        foreach (var recipe in activeRecipes)
+        {
+            if (recipe == null)
+                continue;
+            var key = recipe.GetType().GetProperty("Key")?.GetValue(recipe);
+            var keyId = key?.GetType().GetProperty("Id")?.GetValue(key) as string;
+            if (keyId != ActionAddress.Split(actionId).EntityId)
+                continue;
+            var value = recipe.GetType().GetProperty("Value")?.GetValue(recipe);
+            if (value == null)
+                return (null, null);
+            bool? canMake = null;
+            var canCreate = component.GetType().GetMethod("CanCreateRecipe", BindingFlags.Public | BindingFlags.Instance);
+            if (canCreate != null && canCreate.GetParameters().Length == 1 && canCreate.GetParameters()[0].ParameterType.IsInstanceOfType(value))
+                canMake = canCreate.Invoke(component, new[] { value }) is true;
+            bool? requirementsMet = null;
+            var reqMet = component.GetType().GetMethod("AreRecipeRequirementsMet", BindingFlags.Public | BindingFlags.Instance);
+            if (reqMet != null && reqMet.GetParameters().Length == 1 && reqMet.GetParameters()[0].ParameterType.IsInstanceOfType(value))
+                requirementsMet = reqMet.Invoke(component, new[] { value }) is true;
+            return (canMake, requirementsMet);
+        }
+
+        return (null, null);
+    }
+
     internal static bool LastStartMissingMaterials { get; private set; }
+    internal static bool LastStartRecipeUnavailable { get; private set; }
 
     public static bool TryStart(object game, StartMemberDecision decision, string actionId, ModLog log)
     {
         LastStartMissingMaterials = false;
+        LastStartRecipeUnavailable = false;
         if (!decision.MayCall || decision.Signature == null || !StartMemberGate.AllowsCall(decision, decision.Signature))
             return false;
         foreach (var entity in EnumerateEntities(game))
@@ -1911,6 +2056,7 @@ static class LiveStop
             var recipe = FindRecipe(component, actionId);
             object? selectArg = recipe;
             bool? canMake = null;
+            bool? requirementsMet = null;
             var activeRecipes = component.GetType().GetProperty("ActiveRecipes")?.GetValue(component) as System.Collections.IEnumerable;
             if (activeRecipes != null)
             {
@@ -1936,7 +2082,9 @@ static class LiveStop
                     if (keyId == ActionAddress.Split(actionId).EntityId)
                     {
                         selectArg = val;
-                        if (reqMet != null && val != null && canCreate != null && canCreate.GetParameters().Length == 1 && canCreate.GetParameters()[0].ParameterType.IsInstanceOfType(val))
+                        if (reqMet != null && val != null && reqMet.GetParameters().Length == 1 && reqMet.GetParameters()[0].ParameterType.IsInstanceOfType(val))
+                            requirementsMet = reqMet.Invoke(component, new[] { val }) is true;
+                        if (canCreate != null && val != null && canCreate.GetParameters().Length == 1 && canCreate.GetParameters()[0].ParameterType.IsInstanceOfType(val))
                             canMake = canCreate.Invoke(component, new[] { val }) is true;
                     }
                 }
@@ -1947,10 +2095,11 @@ static class LiveStop
                 log.Line("TS activeRecipes=null");
             }
             log.Line("TS selectArg=" + (selectArg?.GetType().Name ?? "null"));
-            if (StartGate.MissingMaterials(canMake, HasGatheringTarget(component, actionId)))
+            if (StartGate.RecipeUnavailable(canMake, requirementsMet, HasGatheringTarget(component, actionId)))
             {
-                LastStartMissingMaterials = true;
-                log.Line("材料不够，不能做 " + actionId);
+                LastStartRecipeUnavailable = true;
+                LastStartMissingMaterials = canMake == false;
+                log.Line((canMake == false ? "材料不够，不能做 " : "配方条件不满足，不能做 ") + actionId);
                 return false;
             }
 
@@ -3021,4 +3170,7 @@ public static class StartGate
 {
     public static bool MissingMaterials(bool? canMake, bool gatheringTarget)
         => canMake == false && !gatheringTarget;
+
+    public static bool RecipeUnavailable(bool? canMake, bool? requirementsMet, bool gatheringTarget)
+        => !gatheringTarget && (canMake == false || requirementsMet == false);
 }

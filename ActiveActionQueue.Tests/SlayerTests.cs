@@ -292,6 +292,29 @@ public sealed class SlayerTests
         Assert.Equal("当前目标战斗风格魔法，已切换战斗风格弓页", shown);
         Assert.DoesNotContain("近战", shown);
         Assert.Equal("还没有这场的目标", QueueSlayer.Note(Catalog(), ready, hans, null));
+
+        var running = new QueuePlan
+        {
+            Started = true,
+            Paused = true,
+            Index = 1,
+            Items =
+            {
+                new PlanItem { ActionId = "done", Stop = new StopSpec { Kind = StopKind.Forever } },
+                new PlanItem { ActionId = "now", Stop = new StopSpec { Kind = StopKind.Forever } },
+            },
+        };
+        var front = QueueSlayer.TryAdd(running, masters, Catalog(), ready, "Hans", atFront: true);
+        Assert.True(front.Ok, front.Error);
+        Assert.Equal(0, front.Plan!.Index);
+        Assert.True(front.Plan.Started);
+        Assert.False(front.Plan.Paused);
+        Assert.True(front.Plan.Items[1].Finished);
+        Assert.Equal("Hans", front.Plan.Items[0].MasterId);
+        Assert.Equal(new[] { "done", "now" }, front.Plan.Items.Skip(1).Select(item => item.ActionId).ToArray());
+        Assert.False(QueueSlayer.TryAdd(running, masters, Catalog(), ready, "missing", atFront: true).Ok);
+        Assert.Equal(2, running.Items.Count);
+        Assert.Equal(1, running.Index);
     }
 
     [Fact]

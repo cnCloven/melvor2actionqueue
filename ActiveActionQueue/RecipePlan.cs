@@ -387,7 +387,7 @@ public static class RecipeExpand
 
 public static class BuiltinApply
 {
-    public static EditResult TryApply(QueuePlan disk, IReadOnlyList<CatalogNode>? catalog, string? countText, ExpandResult expanded)
+    public static EditResult TryApply(QueuePlan disk, IReadOnlyList<CatalogNode>? catalog, string? countText, ExpandResult expanded, bool atFront = false, TaskProgress? held = null)
     {
         if (!RecipeCounts.TryParse(countText, out _))
             return EditResult.Fail("个数不合法");
@@ -403,9 +403,10 @@ public static class BuiltinApply
                 return EditResult.Fail("不能按个数排");
         }
         var next = disk.Copy();
+        var items = new List<PlanItem>();
         foreach (var task in expanded.Tasks)
         {
-            next.Items.Add(new PlanItem
+            items.Add(new PlanItem
             {
                 ActionId = task.ActionId,
                 Stop = task.Kind == StopKind.Quantity
@@ -413,6 +414,8 @@ public static class BuiltinApply
                     : new StopSpec { Kind = StopKind.CraftCount, Count = task.Count },
             });
         }
+
+        PlanEditor.Place(next, items, atFront, held);
         return EditResult.Done(next);
     }
 
@@ -432,7 +435,9 @@ public static class BuiltinApply
         string actionId,
         BuiltinStopChoice choice,
         string? text,
-        out IReadOnlyList<BringItem> bring)
+        out IReadOnlyList<BringItem> bring,
+        bool atFront = false,
+        TaskProgress? held = null)
     {
         bring = Array.Empty<BringItem>();
         var recipe = book.FirstOrDefault(item => item.ActionId == actionId);
@@ -455,17 +460,17 @@ public static class BuiltinApply
             return EditResult.Fail(expanded.Error ?? "不能按个数排");
         bring = expanded.Bring;
         if (choice == BuiltinStopChoice.TotalCount)
-            return TryApply(disk, catalog, text, expanded);
+            return TryApply(disk, catalog, text, expanded, atFront, held);
 
         if (catalog == null)
             return EditResult.Fail("游戏还没报出动作");
-        var next = disk.Copy();
+        var items = new List<PlanItem>();
         foreach (var task in expanded.Tasks)
         {
             if (!PlanEditor.ContainsLeaf(catalog, task.ActionId))
                 return EditResult.Fail("只能从名单里添加");
             var step = book.First(item => item.ActionId == task.ActionId);
-            next.Items.Add(new PlanItem
+            items.Add(new PlanItem
             {
                 ActionId = task.ActionId,
                 Stop = choice == BuiltinStopChoice.Forever
@@ -474,6 +479,8 @@ public static class BuiltinApply
             });
         }
 
+        var next = disk.Copy();
+        PlanEditor.Place(next, items, atFront, held);
         return EditResult.Done(next);
     }
 

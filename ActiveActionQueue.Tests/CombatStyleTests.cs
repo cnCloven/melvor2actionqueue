@@ -278,6 +278,27 @@ public sealed class CombatStyleTests
         Assert.True(added.Ok);
         Assert.Equal(StopKind.Exhaust, added.Plan!.Items.Single().Stop.Kind);
         Assert.Equal(dungeon.Id, added.Plan.Items.Single().ActionId);
+
+        var running = new QueuePlan
+        {
+            Started = true,
+            Index = 1,
+            Items =
+            {
+                new PlanItem { ActionId = "done", Stop = new StopSpec { Kind = StopKind.Forever } },
+                new PlanItem { ActionId = "now", Stop = new StopSpec { Kind = StopKind.Forever } },
+            },
+        };
+        var board = new StyleBoard(new("a", true), new("b", true), new("c", true));
+        var front = CombatPageEditor.TryAdd(running, catalog, board, dungeon.Id, null, atFront: true);
+        Assert.True(front.Ok, front.Error);
+        Assert.Equal(0, front.Plan!.Index);
+        Assert.True(front.Plan.Started);
+        Assert.False(front.Plan.Paused);
+        Assert.Equal(dungeon.Id, front.Plan.Items[0].ActionId);
+        Assert.Equal(new[] { "done", "now" }, front.Plan.Items.Skip(1).Select(item => item.ActionId).ToArray());
+        Assert.Equal(1, running.Index);
+        Assert.Equal(2, running.Items.Count);
     }
 
     [Fact]

@@ -410,6 +410,68 @@ public sealed class QueueLoopTests
         Assert.Equal("MelvorBase:MoonlightMinnow", next.ActionId);
         Assert.False(plan.Paused);
         Assert.Equal(0, plan.Index);
+        Assert.True(next.StopCurrent);
+    }
+
+    [Fact]
+    public void SwitchedAction_StopsAndStartsTheNewOne_WithoutPausing()
+    {
+        var loop = new QueueLoop(true);
+        var plan = new QueuePlan
+        {
+            Started = true,
+            Items = { new PlanItem { ActionId = "MelvorBase:TeakTree", Stop = new StopSpec { Kind = StopKind.CraftCount, Count = 2 } } },
+        };
+        var view = new LoopView { SaveLoaded = true, ProcessAlive = true, CurrentRunning = true };
+        Assert.Equal("MelvorBase:TeakTree", loop.Tick(view, plan).ActionId);
+
+        plan.Items[0] = new PlanItem { ActionId = "MelvorBase:MoonlightMinnow", Stop = new StopSpec { Kind = StopKind.CraftCount, Count = 3 } };
+        var next = loop.Tick(new LoopView { SaveLoaded = true, ProcessAlive = true, CurrentRunning = true, ActionStopped = true }, plan);
+        Assert.True(next.StopCurrent);
+        Assert.True(next.Start);
+        Assert.Equal("MelvorBase:MoonlightMinnow", next.ActionId);
+        Assert.Equal(3, next.Stop!.Count);
+        Assert.False(plan.Paused);
+        Assert.False(next.Paused);
+    }
+
+    [Fact]
+    public void SameAction_NewStop_RearmsThatStop_WithoutPausing()
+    {
+        var loop = new QueueLoop(true);
+        var plan = new QueuePlan
+        {
+            Started = true,
+            Items = { new PlanItem { ActionId = "MelvorBase:MoonlightMinnow", Stop = new StopSpec { Kind = StopKind.CraftCount, Count = 10 } } },
+        };
+        var view = new LoopView { SaveLoaded = true, ProcessAlive = true, CurrentRunning = true };
+        var started = loop.Tick(view, plan);
+        Assert.Equal(10, started.Stop!.Count);
+
+        plan.Items[0].Stop = new StopSpec { Kind = StopKind.CraftCount, Count = 3 };
+        var next = loop.Tick(view, plan);
+        Assert.True(next.StopCurrent);
+        Assert.True(next.Start);
+        Assert.Equal("MelvorBase:MoonlightMinnow", next.ActionId);
+        Assert.Equal(3, next.Stop!.Count);
+        Assert.False(plan.Paused);
+
+        plan.Paused = true;
+        plan.Items[0].Stop = new StopSpec { Kind = StopKind.CraftCount, Count = 1 };
+        var held = loop.Tick(view, plan);
+        Assert.True(held.Start);
+        Assert.True(held.StopCurrent);
+        Assert.Equal(1, held.Stop!.Count);
+        Assert.False(plan.Paused);
+
+        var idle = new QueueLoop(true);
+        var unstarted = new QueuePlan
+        {
+            Items = { new PlanItem { ActionId = "MelvorBase:MoonlightMinnow", Stop = new StopSpec { Kind = StopKind.CraftCount, Count = 3 } } },
+        };
+        var quiet = idle.Tick(view, unstarted);
+        Assert.False(quiet.Start);
+        Assert.False(quiet.StopCurrent);
     }
 
     [Fact]
@@ -1241,6 +1303,42 @@ public sealed class LiveStopTests
     }
 
     [Fact]
+    public void RecipeRequirementsUnmet_IsRecipeUnavailable()
+    {
+        var pair = new RecipePair { Key = new IdBox { Id = "MelvorBase:Ruby" }, Value = new RecipeValue() };
+        var component = new RecipeStartComponent
+        {
+            ActiveRecipes = new object[] { pair },
+            RequirementsMet = false,
+        };
+        var entity = new FakeEntity { Id = "MelvorBase:Crafting" };
+        entity.Components["crafting"] = component;
+        var log = NewLog(out var path);
+        Assert.False(LiveStop.TryStart(new FakeGame(new[] { entity }), Decision, "MelvorBase:Crafting>MelvorBase:Ruby", log));
+        Assert.True(LiveStop.LastStartRecipeUnavailable);
+        Assert.False(LiveStop.LastStartMissingMaterials);
+        Assert.Contains("配方条件不满足，不能做", File.ReadAllText(path), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void RecipeMissingMaterials_IsRecipeUnavailableAndMissingMaterials()
+    {
+        var pair = new RecipePair { Key = new IdBox { Id = "MelvorBase:Ruby" }, Value = new RecipeValue() };
+        var component = new RecipeStartComponent
+        {
+            ActiveRecipes = new object[] { pair },
+            CanMake = false,
+        };
+        var entity = new FakeEntity { Id = "MelvorBase:Crafting" };
+        entity.Components["crafting"] = component;
+        var log = NewLog(out var path);
+        Assert.False(LiveStop.TryStart(new FakeGame(new[] { entity }), Decision, "MelvorBase:Crafting>MelvorBase:Ruby", log));
+        Assert.True(LiveStop.LastStartRecipeUnavailable);
+        Assert.True(LiveStop.LastStartMissingMaterials);
+        Assert.Contains("材料不够，不能做", File.ReadAllText(path), StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void FishingSpot_SetsLocation_SelectsRecipe_AndStarts()
     {
         var fish = new ActiveFish { Recipe = new IdBox { Id = "MelvorBase:Glowfin" } };
@@ -1318,6 +1416,28 @@ public sealed class LiveStopTests
     sealed class ActiveFish
     {
         public IdBox? Recipe { get; set; }
+    }
+
+    sealed class RecipePair
+    {
+        public IdBox? Key { get; set; }
+        public object? Value { get; set; }
+    }
+
+    sealed class RecipeValue
+    {
+    }
+
+    sealed class RecipeStartComponent : ActionComponent
+    {
+        public string? Id { get; set; } = "MelvorBase:Ruby";
+        public object[] ActiveRecipes { get; set; } = Array.Empty<object>();
+        public bool CanMake { get; set; } = true;
+        public bool RequirementsMet { get; set; } = true;
+
+        public bool CanCreateRecipe(RecipeValue recipe) => CanMake;
+        public bool AreRecipeRequirementsMet(RecipeValue recipe) => RequirementsMet;
+        public bool TryStart() => false;
     }
 
     sealed class GatherNode
@@ -2401,5 +2521,351 @@ public sealed class BlueprintTests
         {
             root.Delete(true);
         }
+    }
+}
+
+public sealed class ShortageTests
+{
+    [Fact]
+    public void Plan_RoundTripsShortage_OldFileStaysFalse_CopyKeepsIt()
+    {
+        var root = Directory.CreateTempSubdirectory("melvor-shortage-plan");
+        try
+        {
+            var path = Path.Combine(root.FullName, "plans.json");
+            var plan = new QueuePlan
+            {
+                Started = true,
+                Items = { new PlanItem { ActionId = "bolts", Stop = new StopSpec { Kind = StopKind.CraftCount, Count = 10 }, Shortage = true } },
+            };
+            PlanStore.Write(path, plan);
+            var read = PlanStore.Read(path)!;
+            Assert.True(read.Items[0].Shortage);
+            Assert.Contains("\"shortage\": true", File.ReadAllText(path), StringComparison.Ordinal);
+            Assert.True(read.Copy().Items[0].Shortage);
+
+            File.WriteAllText(path, """{"paused":false,"started":true,"index":0,"items":[{"actionId":"old","stop":{"kind":"forever"}}]}""");
+            var old = PlanStore.Read(path)!;
+            Assert.False(old.Items[0].Shortage);
+        }
+        finally
+        {
+            root.Delete(true);
+        }
+    }
+
+    [Fact]
+    public void Blueprint_DropsShortage()
+    {
+        var plan = new QueuePlan
+        {
+            Items =
+            {
+                new PlanItem
+                {
+                    ActionId = "oak",
+                    Stop = new StopSpec { Kind = StopKind.CraftCount, Count = 4 },
+                    Shortage = true,
+                },
+            },
+        };
+        var taken = BlueprintEditor.TryTake(plan, new[] { 0 });
+        Assert.True(taken.Ok);
+        Assert.DoesNotContain("shortage", System.Text.Json.JsonSerializer.Serialize(taken.Blueprint), StringComparison.OrdinalIgnoreCase);
+        var catalog = new[]
+        {
+            new CatalogNode { Id = "wood", Name = "伐木", Children = { CatalogNode.Leaf("oak", "橡木") } },
+        };
+        var appended = BlueprintEditor.TryAppend(new QueuePlan(), catalog, taken.Blueprint);
+        Assert.True(appended.Ok);
+        Assert.False(appended.Plan!.Items[0].Shortage);
+        Assert.Equal("oak", appended.Plan.Items[0].ActionId);
+        Assert.Equal(4, appended.Plan.Items[0].Stop.Count);
+    }
+
+    [Fact]
+    public void Row_ShortageIsRed_DoneIsGray_CurrentIsGreen_FutureIgnoresFlag()
+    {
+        var plan = new QueuePlan
+        {
+            Started = true,
+            Index = 2,
+            Items =
+            {
+                new PlanItem { ActionId = "a", Stop = new StopSpec { Kind = StopKind.CraftCount, Count = 1 }, Shortage = true },
+                new PlanItem { ActionId = "b", Stop = new StopSpec { Kind = StopKind.CraftCount, Count = 1 } },
+                new PlanItem { ActionId = "c", Stop = new StopSpec { Kind = StopKind.CraftCount, Count = 1 } },
+                new PlanItem { ActionId = "d", Stop = new StopSpec { Kind = StopKind.CraftCount, Count = 1 }, Shortage = true },
+            },
+        };
+        var skipped = QueueMarks.For(plan, 0);
+        var done = QueueMarks.For(plan, 1);
+        var current = QueueMarks.For(plan, 2);
+        var future = QueueMarks.For(plan, 3);
+        Assert.Equal("材料不够", skipped.Status);
+        Assert.Equal(QueueTone.Shortage, skipped.Tone);
+        Assert.True(skipped.Back.R > skipped.Back.G + 20 && skipped.Back.R > skipped.Back.B + 20);
+        Assert.NotEqual(QueueMarks.PausedBack, skipped.Back);
+        Assert.Equal("已结束", done.Status);
+        Assert.True(done.Fore.R < 200 && Math.Abs(done.Fore.R - done.Fore.G) < 40);
+        Assert.True(done.Back.R < 80);
+        Assert.Equal("当前", current.Status);
+        Assert.True(current.Back.G > current.Back.R + 15 && current.Back.G > current.Back.B + 10);
+        Assert.Equal("未开始", future.Status);
+        Assert.Equal(QueueMarks.Paper, future.Back);
+    }
+
+    [Fact]
+    public void Stop_MaterialsShort_Advances_MetWins_UnclearPauses()
+    {
+        var loop = new QueueLoop(true);
+        var plan = StopMemberTests.TwoCraft();
+        loop.Tick(new LoopView { SaveLoaded = true, ProcessAlive = true }, plan);
+        var before = plan.Index;
+        var skipped = loop.Tick(new LoopView { SaveLoaded = true, ProcessAlive = true, ActionStopped = true, MaterialsShort = true }, plan);
+        MaterialSkip.NoteStop(plan, before, skipped);
+        Assert.Equal(1, plan.Index);
+        Assert.False(plan.Paused);
+        Assert.True(skipped.Start);
+        Assert.True(skipped.Shortage);
+        Assert.Equal("second", skipped.ActionId);
+        Assert.True(plan.Items[0].Shortage);
+
+        var met = new QueueLoop(true);
+        var donePlan = StopMemberTests.TwoCraft();
+        met.Tick(new LoopView { SaveLoaded = true, ProcessAlive = true }, donePlan);
+        var metBefore = donePlan.Index;
+        var done = met.Tick(new LoopView { SaveLoaded = true, ProcessAlive = true, ActionStopped = true, ConditionMet = true, MaterialsShort = true }, donePlan);
+        MaterialSkip.NoteStop(donePlan, metBefore, done);
+        Assert.Equal(1, donePlan.Index);
+        Assert.False(done.Shortage);
+        Assert.False(donePlan.Items[0].Shortage);
+        Assert.False(donePlan.Paused);
+
+        var unclear = new QueueLoop(true);
+        var held = StopMemberTests.TwoCraft();
+        unclear.Tick(new LoopView { SaveLoaded = true, ProcessAlive = true }, held);
+        var paused = unclear.Tick(new LoopView { SaveLoaded = true, ProcessAlive = true, ActionStopped = true }, held);
+        Assert.True(held.Paused);
+        Assert.Equal(0, held.Index);
+        Assert.False(paused.Start);
+        Assert.False(held.Items[0].Shortage);
+    }
+
+    [Fact]
+    public void Walk_SkipsShortCrafts_UntilOneStarts_OrTheQueueEnds()
+    {
+        var loop = new QueueLoop(true);
+        var plan = StopMemberTests.TwoCraft();
+        var answers = new Queue<StartAnswer>(new[] { StartAnswer.Missing, StartAnswer.Started });
+        MaterialSkip.Walk(plan, loop, _ => answers.Dequeue());
+        Assert.True(plan.Items[0].Shortage);
+        Assert.False(plan.Items[1].Shortage);
+        Assert.Equal(1, plan.Index);
+        Assert.False(plan.Paused);
+
+        var none = new QueueLoop(true);
+        var empty = StopMemberTests.TwoCraft();
+        MaterialSkip.Walk(empty, none, _ => StartAnswer.Missing);
+        Assert.Equal(2, empty.Index);
+        Assert.True(empty.Items[0].Shortage);
+        Assert.True(empty.Items[1].Shortage);
+        Assert.False(empty.Paused);
+    }
+
+    [Fact]
+    public void Walk_OtherRefusal_DoesNotSkip()
+    {
+        var loop = new QueueLoop(true);
+        var plan = StopMemberTests.TwoCraft();
+        MaterialSkip.Walk(plan, loop, _ => StartAnswer.Refused);
+        Assert.Equal(0, plan.Index);
+        Assert.False(plan.Items[0].Shortage);
+        Assert.False(plan.Paused);
+    }
+
+    [Fact]
+    public void Walk_ExhaustAndCombat_AreNotMarkedShort()
+    {
+        var exhaust = new QueuePlan
+        {
+            Started = true,
+            Items =
+            {
+                new PlanItem { ActionId = "cook", Stop = new StopSpec { Kind = StopKind.Exhaust } },
+                new PlanItem { ActionId = "next", Stop = new StopSpec { Kind = StopKind.CraftCount, Count = 1 } },
+            },
+        };
+        MaterialSkip.Walk(exhaust, new QueueLoop(true), _ => StartAnswer.Missing);
+        Assert.Equal(0, exhaust.Index);
+        Assert.False(exhaust.Items[0].Shortage);
+
+        var fight = new QueuePlan
+        {
+            Started = true,
+            Items = { new PlanItem { ActionId = "slime", AreaId = "woods", Stop = new StopSpec { Kind = StopKind.Exhaust } } },
+        };
+        var called = false;
+        MaterialSkip.Walk(fight, new QueueLoop(true), _ =>
+        {
+            called = true;
+            return StartAnswer.Missing;
+        });
+        Assert.False(called);
+        Assert.Equal(0, fight.Index);
+        Assert.False(fight.Items[0].Shortage);
+
+        var resume = new QueuePlan
+        {
+            Started = true,
+            Index = 0,
+            Items = { new PlanItem { ActionId = "bolts", Stop = new StopSpec { Kind = StopKind.CraftCount, Count = 1 }, Shortage = true } },
+        };
+        MaterialSkip.Walk(resume, new QueueLoop(true), _ => StartAnswer.Started);
+        Assert.False(resume.Items[0].Shortage);
+    }
+
+    [Fact]
+    public void TryAdd_BackKeepsPlace_FrontBecomesFirst_InvalidLeavesTheQueue()
+    {
+        var catalog = new[]
+        {
+            new CatalogNode
+            {
+                Id = "wood",
+                Name = "伐木",
+                Children = { CatalogNode.Leaf("oak", "橡木"), CatalogNode.Leaf("tin", "锡") },
+            },
+        };
+        var plan = new QueuePlan
+        {
+            Started = true,
+            Paused = true,
+            Index = 1,
+            Items =
+            {
+                new PlanItem { ActionId = "oak", Stop = new StopSpec { Kind = StopKind.Forever } },
+                new PlanItem { ActionId = "tin", Stop = new StopSpec { Kind = StopKind.Exhaust } },
+            },
+        };
+        var back = PlanEditor.TryAdd(plan, catalog, "oak", new StopSpec { Kind = StopKind.CraftCount, Count = 4 });
+        Assert.True(back.Ok);
+        Assert.Equal(1, back.Plan!.Index);
+        Assert.True(back.Plan.Started);
+        Assert.True(back.Plan.Paused);
+        Assert.Equal(new[] { "oak", "tin", "oak" }, back.Plan.Items.Select(item => item.ActionId).ToArray());
+        Assert.Equal(4, back.Plan.Items[2].Stop.Count);
+
+        var front = PlanEditor.TryAdd(plan, catalog, "oak", new StopSpec { Kind = StopKind.CraftCount, Count = 3 }, atFront: true);
+        Assert.True(front.Ok);
+        Assert.Equal(0, front.Plan!.Index);
+        Assert.True(front.Plan.Started);
+        Assert.False(front.Plan.Paused);
+        Assert.True(front.Plan.Items[1].Finished);
+        Assert.Equal(new[] { "oak", "oak", "tin" }, front.Plan.Items.Select(item => item.ActionId).ToArray());
+        Assert.Equal(3, front.Plan.Items[0].Stop.Count);
+        Assert.Equal(StopKind.Forever, front.Plan.Items[1].Stop.Kind);
+
+        Assert.False(PlanEditor.TryAdd(plan, null, "oak", new StopSpec { Kind = StopKind.Forever }, atFront: true).Ok);
+        Assert.False(PlanEditor.TryAdd(plan, catalog, "missing", new StopSpec { Kind = StopKind.Forever }, atFront: true).Ok);
+        Assert.False(PlanEditor.TryAdd(plan, catalog, "oak", new StopSpec { Kind = (StopKind)99 }, atFront: true).Ok);
+        Assert.Equal(2, plan.Items.Count);
+        Assert.Equal(1, plan.Index);
+        Assert.True(plan.Paused);
+        Assert.True(plan.Started);
+
+        var appended = BlueprintEditor.TryAppend(plan, catalog, new BlueprintFile
+        {
+            Version = 1,
+            Items = { new BlueprintItem { ActionId = "tin", Stop = new StopSpec { Kind = StopKind.Exhaust } } },
+        });
+        Assert.True(appended.Ok);
+        Assert.Equal(1, appended.Plan!.Index);
+        Assert.Equal(new[] { "oak", "tin", "tin" }, appended.Plan.Items.Select(item => item.ActionId).ToArray());
+    }
+
+    [Fact]
+    public void FrontInsert_KeepsFinishedRows_AndTheInterruptedProgress_ThenClearsPause()
+    {
+        var catalog = new[] { CatalogNode.Leaf("tree", "砍树"), CatalogNode.Leaf("ore", "挖矿"), CatalogNode.Leaf("fish", "钓鱼") };
+        var plan = new QueuePlan
+        {
+            Started = true,
+            Paused = true,
+            Index = 1,
+            Items =
+            {
+                new PlanItem { ActionId = "tree", Stop = new StopSpec { Kind = StopKind.CraftCount, Count = 10 } },
+                new PlanItem { ActionId = "ore", Stop = new StopSpec { Kind = StopKind.CraftCount, Count = 100 } },
+            },
+        };
+        var edited = PlanEditor.TryAdd(plan, catalog, "fish", new StopSpec { Kind = StopKind.CraftCount, Count = 4 }, atFront: true, held: new TaskProgress { Done = 40, Target = 100 });
+        Assert.True(edited.Ok, edited.Error);
+        Assert.Equal(0, edited.Plan!.Index);
+        Assert.True(edited.Plan.Started);
+        Assert.False(edited.Plan.Paused);
+        Assert.Equal(new[] { "fish", "tree", "ore" }, edited.Plan.Items.Select(item => item.ActionId).ToArray());
+        Assert.True(edited.Plan.Items[1].Finished);
+        Assert.False(edited.Plan.Items[2].Finished);
+        Assert.Equal(40, edited.Plan.Items[2].HeldDone);
+        Assert.Equal(100, edited.Plan.Items[2].HeldTarget);
+        Assert.Equal("已结束", QueueMarks.For(edited.Plan, 1).Status);
+        Assert.Equal(QueueTone.Done, QueueMarks.For(edited.Plan, 1).Tone);
+        Assert.Equal("当前", QueueMarks.For(edited.Plan, 0).Status);
+        Assert.Equal(2, plan.Items.Count);
+        Assert.True(plan.Paused);
+
+        var back = PlanEditor.TryAdd(plan, catalog, "fish", new StopSpec { Kind = StopKind.CraftCount, Count = 4 });
+        Assert.Equal(1, back.Plan!.Index);
+        Assert.True(back.Plan.Paused);
+        Assert.False(back.Plan.Items[0].Finished);
+        Assert.Null(back.Plan.Items[1].HeldDone);
+    }
+
+    [Fact]
+    public void FinishedRow_IsSkipped_AndResumeAddsTheHeldCount()
+    {
+        var resumed = ProgressMath.Resume(new TaskProgress { Done = 0, Target = 100 }, 40, 100, addHeld: true);
+        Assert.Equal(40, resumed!.Done);
+        Assert.Equal(100, resumed.Target);
+        Assert.Equal(40, ProgressMath.Percent(resumed));
+        var later = ProgressMath.Resume(new TaskProgress { Done = 5, Target = 100 }, 40, 100, addHeld: true);
+        Assert.Equal(45, later!.Done);
+        Assert.Equal(new TaskProgress { Done = 7, Target = 10 }.Done, ProgressMath.Resume(new TaskProgress { Done = 7, Target = 10 }, 40, 100, addHeld: false)!.Done);
+
+        var loop = new QueueLoop(true);
+        var plan = new QueuePlan
+        {
+            Started = true,
+            Items =
+            {
+                new PlanItem { ActionId = "fish", Stop = new StopSpec { Kind = StopKind.CraftCount, Count = 4 } },
+                new PlanItem { ActionId = "tree", Finished = true, Stop = new StopSpec { Kind = StopKind.CraftCount, Count = 10 } },
+                new PlanItem { ActionId = "ore", HeldDone = 40, HeldTarget = 100, Stop = new StopSpec { Kind = StopKind.CraftCount, Count = 100 } },
+            },
+        };
+        Assert.Equal("fish", loop.Tick(new LoopView { SaveLoaded = true, ProcessAlive = true }, plan).ActionId);
+        var done = loop.Tick(new LoopView { SaveLoaded = true, ProcessAlive = true, ActionStopped = true, ConditionMet = true }, plan);
+        Assert.Equal(2, plan.Index);
+        Assert.True(plan.Items[1].Finished);
+        Assert.True(done.Start);
+        Assert.Equal("ore", done.ActionId);
+        Assert.False(plan.Paused);
+        Assert.Equal(40, plan.Items[2].HeldDone);
+        var handed = PlanEditor.HandStop(plan.Items[2]);
+        Assert.Equal(60, handed.Count);
+        Assert.Equal(100, plan.Items[2].Stop.Count);
+        Assert.Equal(10, PlanEditor.HandStop(plan.Items[1]).Count);
+    }
+}
+
+public sealed class OwnStopTests
+{
+    [Fact]
+    public void Ignores_OnlyWithinTheWindow_ThenAGenuineStopCounts()
+    {
+        Assert.True(OwnStop.Ignores(100, 100));
+        Assert.True(OwnStop.Ignores(100, 102));
+        Assert.False(OwnStop.Ignores(100, 103));
     }
 }
