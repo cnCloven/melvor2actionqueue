@@ -1205,12 +1205,20 @@ public sealed class BoundaryTests
         Assert.Contains("private void WatchGame(object? sender, EventArgs e)", source, StringComparison.Ordinal);
         var open = Slice(source, "private void OpenGame(string game, string? appId)", "private void WatchGame");
         Assert.Contains("Process.Start", open, StringComparison.Ordinal);
+        Assert.Contains("steam://rungameid/", open, StringComparison.Ordinal);
+        Assert.DoesNotContain("Melvor2.exe", open, StringComparison.Ordinal);
         Assert.DoesNotContain("plans.json", open, StringComparison.Ordinal);
         var watch = Slice(source, "private void WatchGame(object? sender, EventArgs e)", "private Process? FindRunningGame()");
         Assert.Contains("SteamHandoffGrace", watch, StringComparison.Ordinal);
         Assert.DoesNotContain("_watch.Stop()", watch, StringComparison.Ordinal);
         Assert.DoesNotContain("StatusText = \"游戏已退出", watch, StringComparison.Ordinal);
         Assert.DoesNotContain("plans.json", watch, StringComparison.Ordinal);
+        var never = Slice(watch, "if (_game == null)", "else");
+        Assert.Contains("Steam 还没把游戏拉起来", never, StringComparison.Ordinal);
+        Assert.DoesNotContain("已退出", never, StringComparison.Ordinal);
+        Assert.DoesNotContain("未在运行", never, StringComparison.Ordinal);
+        Assert.Contains("游戏已退出 退出码", watch, StringComparison.Ordinal);
+        Assert.Contains("StatusText = \"游戏未在运行\"", watch, StringComparison.Ordinal);
     }
 
     static string Slice(string source, string start, string end)

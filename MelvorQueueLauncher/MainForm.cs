@@ -451,9 +451,17 @@ internal sealed class MainForm : Form
             return;
 
         _notedGone = true;
-        RunLog.Line("游戏已退出 退出码 " + FormatExitCode(_game));
-        RunLog.MirrorMod(_gameDir);
-        _queue.StatusText = "游戏未在运行";
+        if (_game == null)
+        {
+            RunLog.Line("Steam 还没把游戏拉起来");
+            _queue.StatusText = "Steam 还没把游戏拉起来";
+        }
+        else
+        {
+            RunLog.Line("游戏已退出 退出码 " + FormatExitCode(_game));
+            RunLog.MirrorMod(_gameDir);
+            _queue.StatusText = "游戏未在运行";
+        }
     }
 
     private Process? FindRunningGame()
