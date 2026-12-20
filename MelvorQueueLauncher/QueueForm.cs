@@ -1,6 +1,7 @@
 namespace MelvorLauncher;
 
 using System.ComponentModel;
+using System.Reflection;
 using ActiveActionQueue;
 
 internal sealed class QueueForm : UserControl
@@ -26,7 +27,6 @@ internal sealed class QueueForm : UserControl
         "MelvorBase:Woodcutting",
         "MelvorBase:Mining",
         "MelvorBase:Fishing",
-        "MelvorBase:Thieving",
         "MelvorBase:Agility",
     };
 
@@ -43,6 +43,11 @@ internal sealed class QueueForm : UserControl
     private readonly RadioButton _reachRadio = new() { Text = "到达等级" };
     private readonly TextBox _reachInput = new();
     private readonly RadioButton _exhaustRadio = new() { Text = "耗尽" };
+    private readonly RadioButton _thiefLevelRadio = new() { Text = "等级" };
+    private readonly TextBox _thiefLevelInput = new();
+    private readonly RadioButton _thiefCountRadio = new() { Text = "次数" };
+    private readonly TextBox _thiefCountInput = new();
+    private readonly RadioButton _thiefExhaustRadio = new() { Text = "耗尽" };
     private readonly RadioButton _combatRadio = new() { Text = "耗尽" };
     private readonly RadioButton _foreverRadio = new() { Text = "无限" };
     private readonly Button _addFront = new() { Text = "添加到队首" };
@@ -60,8 +65,10 @@ internal sealed class QueueForm : UserControl
     private bool _builtinMode;
     private readonly Button _start = new() { Text = "开始", AutoSize = true };
     private readonly Button _clear = new() { Text = "清除队列", AutoSize = true };
+    private readonly Button _clearFinished = new() { Text = "清除已完成", AutoSize = true, Enabled = false };
     private readonly Button _saveBlueprint = new() { Text = "保存蓝图", AutoSize = true, Enabled = false };
     private readonly Button _loadBlueprint = new() { Text = "载入蓝图", AutoSize = true };
+    private readonly Button _about = new() { Text = "关于", AutoSize = true };
     private readonly Label _dot = new() { Text = "●", AutoSize = false, Width = 22, Dock = DockStyle.Left, TextAlign = ContentAlignment.MiddleCenter };
     private readonly Label _statusLine = new() { AutoSize = false, Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft };
     private readonly Panel _bottom = new() { Height = 22, Dock = DockStyle.Bottom };
@@ -75,6 +82,7 @@ internal sealed class QueueForm : UserControl
     private readonly TableLayoutPanel _materialGroup;
     private readonly TableLayoutPanel _builtinGroup;
     private readonly TableLayoutPanel _combatGroup;
+    private readonly TableLayoutPanel _thievingGroup;
     private readonly System.Windows.Forms.Timer _refresh = new() { Interval = 1000 };
     [Browsable(false)]
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
@@ -171,6 +179,8 @@ internal sealed class QueueForm : UserControl
         _builtinGroup.Visible = false;
         _combatGroup = BuildOptionColumn((_combatRadio, null));
         _combatGroup.Visible = false;
+        _thievingGroup = BuildOptionColumn((_thiefLevelRadio, _thiefLevelInput), (_thiefCountRadio, _thiefCountInput), (_thiefExhaustRadio, null));
+        _thievingGroup.Visible = false;
 
         _endBox = new TableLayoutPanel { Dock = DockStyle.Top, ColumnCount = 1, RowCount = 3, AutoSize = true };
         _endBox.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
@@ -182,10 +192,12 @@ internal sealed class QueueForm : UserControl
         _materialGroup.Dock = DockStyle.Fill;
         _builtinGroup.Dock = DockStyle.Fill;
         _combatGroup.Dock = DockStyle.Fill;
+        _thievingGroup.Dock = DockStyle.Fill;
         _endBox.Controls.Add(_infiniteGroup, 0, 1);
         _endBox.Controls.Add(_materialGroup, 0, 1);
         _endBox.Controls.Add(_builtinGroup, 0, 1);
         _endBox.Controls.Add(_combatGroup, 0, 1);
+        _endBox.Controls.Add(_thievingGroup, 0, 1);
         var addBox = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2, Margin = new Padding(0) };
         addBox.RowStyles.Add(new RowStyle(SizeType.Percent, 50));
         addBox.RowStyles.Add(new RowStyle(SizeType.Percent, 50));
@@ -221,14 +233,29 @@ internal sealed class QueueForm : UserControl
         };
         _start.Margin = new Padding(0, 0, 6, 0);
         _clear.Margin = new Padding(0, 0, 6, 0);
+        _clearFinished.Margin = new Padding(0, 0, 6, 0);
         _saveBlueprint.Margin = new Padding(0, 0, 6, 0);
-        _loadBlueprint.Margin = new Padding(0);
-        _loadBlueprint.Anchor = AnchorStyles.Right;
+        _loadBlueprint.Margin = new Padding(0, 0, 6, 0);
+        _about.Margin = new Padding(0);
         leftBar.Controls.Add(_start);
         leftBar.Controls.Add(_clear);
+        leftBar.Controls.Add(_clearFinished);
         leftBar.Controls.Add(_saveBlueprint);
+        var rightBar = new FlowLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            FlowDirection = FlowDirection.LeftToRight,
+            WrapContents = false,
+            Margin = new Padding(0),
+            Padding = new Padding(0),
+            BackColor = Ink,
+        };
+        rightBar.Controls.Add(_loadBlueprint);
+        rightBar.Controls.Add(_about);
         topBar.Controls.Add(leftBar, 0, 0);
-        topBar.Controls.Add(_loadBlueprint, 1, 0);
+        topBar.Controls.Add(rightBar, 1, 0);
 
         var modeBar = new FlowLayoutPanel
         {
@@ -276,14 +303,14 @@ internal sealed class QueueForm : UserControl
             _levels[i].SelectedIndexChanged += (_, _) => OnLevelChanged(level);
         }
 
-        foreach (var radio in new[] { _levelRadio, _countRadio, _foreverRadio, _consumeRadio, _reachRadio, _exhaustRadio, _combatRadio, _totalRadio, _gradeRadio, _openRadio })
+        foreach (var radio in new[] { _levelRadio, _countRadio, _foreverRadio, _consumeRadio, _reachRadio, _exhaustRadio, _thiefLevelRadio, _thiefCountRadio, _thiefExhaustRadio, _combatRadio, _totalRadio, _gradeRadio, _openRadio })
             radio.CheckedChanged += (_, _) =>
             {
                 UpdateInputs();
                 ApplyEnabled();
             };
 
-        foreach (var input in new[] { _levelInput, _countInput, _consumeInput, _reachInput, _totalInput, _gradeInput })
+        foreach (var input in new[] { _levelInput, _countInput, _consumeInput, _reachInput, _thiefLevelInput, _thiefCountInput, _totalInput, _gradeInput })
             input.TextChanged += (_, _) => ApplyEnabled();
 
         _builtinToggle.CheckedChanged += (_, _) =>
@@ -296,8 +323,10 @@ internal sealed class QueueForm : UserControl
         _addBack.Click += (_, _) => AddSelected(false);
         _start.Click += (_, _) => StartQueue();
         _clear.Click += (_, _) => ClearQueue();
+        _clearFinished.Click += (_, _) => ClearFinished();
         _saveBlueprint.Click += (_, _) => SaveBlueprint();
         _loadBlueprint.Click += (_, _) => LoadBlueprint();
+        _about.Click += (_, _) => ShowAbout();
         _grid.SelectionChanged += (_, _) => ApplySaveEnabled();
         _grid.CellContentClick += OnGridCellClick;
         _grid.MouseDown += OnGridMouseDown;
@@ -423,7 +452,7 @@ internal sealed class QueueForm : UserControl
         _combatGroup.BackColor = Ink;
         _builtinToggle.BackColor = Ink;
         _builtinToggle.ForeColor = InkText;
-        foreach (var button in new[] { _start, _clear, _saveBlueprint, _loadBlueprint, _addFront, _addBack, _config })
+        foreach (var button in new[] { _start, _clear, _clearFinished, _saveBlueprint, _loadBlueprint, _about, _addFront, _addBack, _config })
         {
             button.FlatStyle = FlatStyle.Flat;
             button.BackColor = Paper;
@@ -601,18 +630,22 @@ internal sealed class QueueForm : UserControl
             if (!_endBox.Visible)
                 _endBox.Visible = true;
             var combatNow = CombatEditor.ExhaustOnly(SelectedNode(0)?.Id);
+            var thievingNow = SkillStops.Group(SelectedNode(0)?.Id) == SkillStops.StopGroup.Thieving;
             _builtinGroup.Visible = false;
             _combatGroup.Visible = combatNow;
-            _infiniteGroup.Visible = !combatNow && infiniteNow;
-            _materialGroup.Visible = !combatNow && !infiniteNow;
-            var shown = combatNow ? "combat" : infiniteNow ? "infinite" : "material";
+            _thievingGroup.Visible = !combatNow && thievingNow;
+            _infiniteGroup.Visible = !combatNow && !thievingNow && infiniteNow;
+            _materialGroup.Visible = !combatNow && !thievingNow && !infiniteNow;
+            var shown = combatNow ? "combat" : thievingNow ? "thieving" : infiniteNow ? "infinite" : "material";
             if (_stopShown != shown)
             {
                 _stopShown = shown;
-                _skillIsInfinite = combatNow ? null : infiniteNow;
+                _skillIsInfinite = combatNow || thievingNow ? null : infiniteNow;
                 UncheckAllRadios();
                 if (combatNow)
                     _combatRadio.Checked = true;
+                else if (thievingNow)
+                    _thiefLevelRadio.Checked = true;
                 else if (infiniteNow)
                     _levelRadio.Checked = true;
                 else
@@ -631,7 +664,7 @@ internal sealed class QueueForm : UserControl
 
     private void UncheckAllRadios()
     {
-        foreach (var radio in new[] { _levelRadio, _countRadio, _foreverRadio, _consumeRadio, _reachRadio, _exhaustRadio, _combatRadio, _totalRadio, _gradeRadio, _openRadio })
+        foreach (var radio in new[] { _levelRadio, _countRadio, _foreverRadio, _consumeRadio, _reachRadio, _exhaustRadio, _thiefLevelRadio, _thiefCountRadio, _thiefExhaustRadio, _combatRadio, _totalRadio, _gradeRadio, _openRadio })
             radio.Checked = false;
     }
 
@@ -653,6 +686,9 @@ internal sealed class QueueForm : UserControl
             SetInputEnabled(_reachInput, _reachRadio.Checked);
         else
             SetInputEnabled(_reachInput, false);
+        var thieving = SkillStops.Group(SelectedNode(0)?.Id) == SkillStops.StopGroup.Thieving;
+        SetInputEnabled(_thiefLevelInput, thieving && _thiefLevelRadio.Checked);
+        SetInputEnabled(_thiefCountInput, thieving && _thiefCountRadio.Checked);
         SetInputEnabled(_totalInput, _builtinMode && _totalRadio.Checked);
         SetInputEnabled(_gradeInput, _builtinMode && _gradeRadio.Checked);
     }
@@ -1093,7 +1129,9 @@ internal sealed class QueueForm : UserControl
     {
         var gameRunning = GameRunningProvider?.Invoke() == true;
         _start.Enabled = gameRunning;
-        _clear.Enabled = QueueUiState.CanClear(ReadPlan(), gameRunning);
+        var plan = ReadPlan();
+        _clear.Enabled = QueueUiState.CanClear(plan, gameRunning);
+        _clearFinished.Enabled = QueueUiState.CanClearFinished(plan);
         ApplyRunningMark();
     }
 
@@ -1113,6 +1151,8 @@ internal sealed class QueueForm : UserControl
     {
         if (CombatEditor.ExhaustOnly(SelectedNode(0)?.Id))
             return _combatRadio.Checked;
+        if (SkillStops.Group(SelectedNode(0)?.Id) == SkillStops.StopGroup.Thieving)
+            return SkillStops.TryBuild(SelectedNode(0)?.Id, ThiefChoice(), ThiefDigits()) != null;
         if (_builtinMode)
             return BuiltinChoice() is BuiltinStopChoice choice && BuiltinStop.TryBuild(choice, BuiltinNumber(), SelectedNode(0)?.Id) != null;
         if (_skillIsInfinite == true)
@@ -1157,79 +1197,96 @@ internal sealed class QueueForm : UserControl
 
     private void AddSelected(bool atFront)
     {
-        var plan = ReadPlan();
-        if (plan == null || _location.ModDirectory == null)
+        if (_location.ModDirectory == null)
             return;
         var leaf = SelectedLeaf();
         if (_catalog == null || leaf == null)
             return;
-        EditResult edited;
-        var held = atFront ? ProgressStore.Read(Path.Combine(_location.ModDirectory, "progress.json")) : null;
+        var directory = _location.ModDirectory;
+        var held = atFront ? ProgressStore.Read(Path.Combine(directory, "progress.json")) : null;
         var skillId = SelectedNode(0)?.Id;
-        if (skillId == QueueSkills.Combat || skillId == QueueSkills.Slayer)
+        var combatFile = CombatFiles.Read(Path.Combine(directory, "combat-catalog.json"));
+        var board = CombatFiles.ReadStyles(Path.Combine(directory, "combat-styles.json"));
+        var masters = SlayerFiles.Read(Path.Combine(directory, "slayer-masters.json"));
+        string? error = null;
+        IReadOnlyList<BringItem>? bring = null;
+        var updated = PlanStore.TryUpdate(Path.Combine(directory, "plans.json"), disk =>
         {
-            var combat = CombatFiles.Read(Path.Combine(_location.ModDirectory, "combat-catalog.json"));
-            var board = CombatFiles.ReadStyles(Path.Combine(_location.ModDirectory, "combat-styles.json"));
-            if (skillId == QueueSkills.Slayer)
+            EditResult edited;
+            if (skillId == QueueSkills.Combat || skillId == QueueSkills.Slayer)
             {
-                var masters = SlayerFiles.Read(Path.Combine(_location.ModDirectory, "slayer-masters.json"));
-                edited = QueueSlayer.TryAdd(plan, masters, combat, board, leaf.Id, atFront, held);
+                if (skillId == QueueSkills.Slayer)
+                    edited = QueueSlayer.TryAdd(disk, masters, combatFile, board, leaf.Id, atFront, held);
+                else
+                {
+                    var area = SelectedNode(2);
+                    var monster = SelectedNode(3);
+                    var areaId = area?.Id;
+                    var monsterId = monster?.Id;
+                    if (area is { IsLeaf: true })
+                    {
+                        areaId = area.Id;
+                        monsterId = null;
+                    }
+
+                    edited = CombatPageEditor.TryAdd(disk, combatFile, board, areaId, monsterId, atFront, held);
+                }
+            }
+            else if (_builtinMode)
+            {
+                if (BuiltinChoice() is not BuiltinStopChoice choice)
+                {
+                    error = "停止条件没填完整";
+                    return null;
+                }
+
+                var listed = BuiltinApply.ListedAction(_book, SelectedNode(0)?.Id, leaf.Id);
+                edited = BuiltinApply.TryAddExpanded(disk, _catalog, _book, listed, choice, BuiltinNumber(), out var needed, atFront, held);
+                bring = needed;
             }
             else
             {
-                var area = SelectedNode(2);
-                var monster = SelectedNode(3);
-                var areaId = area?.Id;
-                var monsterId = monster?.Id;
-                if (area is { IsLeaf: true })
+                var stop = BuildStop();
+                if (stop == null)
                 {
-                    areaId = area.Id;
-                    monsterId = null;
+                    error = "停止条件没填完整";
+                    return null;
                 }
 
-                edited = CombatPageEditor.TryAdd(plan, combat, board, areaId, monsterId, atFront, held);
-            }
-        }
-        else if (_builtinMode)
-        {
-            if (BuiltinChoice() is not BuiltinStopChoice choice)
-            {
-                SetDetail("停止条件没填完整");
-                return;
-            }
-
-            var listed = BuiltinApply.ListedAction(_book, SelectedNode(0)?.Id, leaf.Id);
-            edited = BuiltinApply.TryAddExpanded(plan, _catalog, _book, listed, choice, BuiltinNumber(), out var bring, atFront, held);
-            if (edited.Ok)
-                SetDetail(bring.Count == 0 ? "" : string.Join("，", bring.Select(item => "自备 " + item.Name + " " + item.Quantity)));
-        }
-        else
-        {
-            var stop = BuildStop();
-            if (stop == null)
-            {
-                SetDetail("停止条件没填完整");
-                return;
+                var combat = CombatEditor.ExhaustOnly(SelectedNode(0)?.Id);
+                edited = PlanEditor.TryAdd(
+                    disk,
+                    _catalog,
+                    leaf.Id,
+                    stop,
+                    combat ? SelectedNode(1)?.Id : null,
+                    combat ? SelectedNode(3)?.Id ?? leaf.Id : null,
+                    atFront,
+                    held);
             }
 
-            var combat = CombatEditor.ExhaustOnly(SelectedNode(0)?.Id);
-            edited = PlanEditor.TryAdd(
-                plan,
-                _catalog,
-                leaf.Id,
-                stop,
-                combat ? SelectedNode(1)?.Id : null,
-                combat ? SelectedNode(3)?.Id ?? leaf.Id : null,
-                atFront,
-                held);
-        }
-        if (!edited.Ok || edited.Plan == null)
+            if (!edited.Ok || edited.Plan == null)
+            {
+                error = edited.Error ?? "不能添加";
+                return null;
+            }
+
+            return edited.Plan;
+        });
+        if (updated.Unreadable)
         {
-            SetDetail(edited.Error ?? "不能添加");
+            SetDetail("计划文件读不了，没有改队列");
             return;
         }
 
-        PlanStore.Write(Path.Combine(_location.ModDirectory, "plans.json"), edited.Plan);
+        if (!updated.Written)
+        {
+            SetDetail(error ?? "没有写入，免得冲掉已有任务");
+            return;
+        }
+
+        if (bring != null)
+            SetDetail(bring.Count == 0 ? "" : string.Join("，", bring.Select(item => "自备 " + item.Name + " " + item.Quantity)));
         Reload(true);
     }
 
@@ -1238,11 +1295,12 @@ internal sealed class QueueForm : UserControl
         if (_location.ModDirectory == null)
             return;
         var path = Path.Combine(_location.ModDirectory, "plans.json");
-        var plan = PlanStore.Read(path) ?? new QueuePlan();
-        plan.Started = true;
-        plan.Paused = false;
-        plan.PauseReason = "";
-        PlanStore.Write(path, plan);
+        if (!PlanStore.TryBegin(path))
+        {
+            SetDetail("计划文件读不了，没有改队列");
+            return;
+        }
+
         Reload(true);
     }
 
@@ -1251,13 +1309,41 @@ internal sealed class QueueForm : UserControl
         if (_location.ModDirectory == null)
             return;
         var path = Path.Combine(_location.ModDirectory, "plans.json");
-        var plan = PlanStore.Read(path) ?? new QueuePlan();
-        if (!QueueUiState.CanClear(plan, GameRunningProvider?.Invoke() == true))
+        var gameRunning = GameRunningProvider?.Invoke() == true;
+        var updated = PlanStore.TryUpdate(path, disk => QueueUiState.CanClear(disk, gameRunning) ? PlanEditor.Clear(disk) : null, allowFewer: true);
+        if (!updated.Written)
             return;
-        PlanStore.Write(path, PlanEditor.Clear(plan));
         Reload(true);
         ApplyStartEnabled();
     }
+
+    private void ClearFinished()
+    {
+        if (_location.ModDirectory == null)
+            return;
+        var path = Path.Combine(_location.ModDirectory, "plans.json");
+        var updated = PlanStore.TryUpdate(path, disk => QueueUiState.CanClearFinished(disk) ? PlanEditor.ClearFinished(disk) : null, allowFewer: true);
+        if (!updated.Written)
+            return;
+        Reload(true);
+        ApplyStartEnabled();
+    }
+
+    internal static string AboutText(string version)
+        => "作者：Honooyama\n版本号：" + version + "\n源码地址：https://github.com/cnCloven/melvor2actionqueue";
+
+    internal static string CurrentVersion()
+    {
+        var version = Assembly.GetExecutingAssembly()
+            .GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion;
+        if (string.IsNullOrEmpty(version))
+            version = Assembly.GetExecutingAssembly().GetName().Version?.ToString() ?? "";
+        var plus = version.IndexOf('+', StringComparison.Ordinal);
+        return plus >= 0 ? version[..plus] : version;
+    }
+
+    private void ShowAbout()
+        => MessageBox.Show(FindForm(), AboutText(CurrentVersion()), "关于", MessageBoxButtons.OK);
 
     private static string BlueprintDirectory()
     {
@@ -1318,21 +1404,31 @@ internal sealed class QueueForm : UserControl
             return;
 
         var planPath = Path.Combine(_location.ModDirectory, "plans.json");
-        var plan = PlanStore.Read(planPath);
-        if (plan == null)
+        var blueprint = BlueprintStore.Read(dialog.FileName);
+        string? error = null;
+        var updated = PlanStore.TryUpdate(planPath, disk =>
+        {
+            var edited = BlueprintEditor.TryAppend(disk, _catalog, blueprint);
+            if (!edited.Ok || edited.Plan == null)
+            {
+                error = edited.Error ?? "这个蓝图打不开";
+                return null;
+            }
+
+            return edited.Plan;
+        });
+        if (updated.Unreadable)
         {
             SetDetail("计划文件读不了");
             return;
         }
 
-        var edited = BlueprintEditor.TryAppend(plan, _catalog, BlueprintStore.Read(dialog.FileName));
-        if (!edited.Ok || edited.Plan == null)
+        if (!updated.Written)
         {
-            SetDetail(edited.Error ?? "这个蓝图打不开");
+            SetDetail(error ?? "没有写入，免得冲掉已有任务");
             return;
         }
 
-        PlanStore.Write(planPath, edited.Plan);
         Reload(true);
     }
 
@@ -1351,17 +1447,32 @@ internal sealed class QueueForm : UserControl
         var mark = _grid.Rows[index].Cells[delta < 0 ? UpColumn : DownColumn].Value as string;
         if (mark is not ("↑" or "↓"))
             return;
-        var plan = ReadPlan();
-        if (plan == null || !_location.IsUnique || _location.ModDirectory == null)
+        if (!_location.IsUnique || _location.ModDirectory == null)
             return;
-        var edited = PlanEditor.TryNudge(plan, index, delta);
-        if (!edited.Ok || edited.Plan == null)
+        string? error = null;
+        var updated = PlanStore.TryUpdate(Path.Combine(_location.ModDirectory, "plans.json"), disk =>
         {
-            SetDetail(edited.Error ?? "不能移动");
+            var edited = PlanEditor.TryNudge(disk, index, delta);
+            if (!edited.Ok || edited.Plan == null)
+            {
+                error = edited.Error ?? "不能移动";
+                return null;
+            }
+
+            return edited.Plan;
+        });
+        if (updated.Unreadable)
+        {
+            SetDetail("计划文件读不了，没有改队列");
             return;
         }
 
-        PlanStore.Write(Path.Combine(_location.ModDirectory, "plans.json"), edited.Plan);
+        if (!updated.Written)
+        {
+            SetDetail(error ?? "没有写入，免得冲掉已有任务");
+            return;
+        }
+
         Reload(true);
     }
 
@@ -1385,20 +1496,35 @@ internal sealed class QueueForm : UserControl
             return;
         if (!string.Equals(_grid.Rows[e.RowIndex].Cells[e.ColumnIndex].Value as string, "✕", StringComparison.Ordinal))
             return;
-        var plan = ReadPlan();
-        if (plan == null || !_location.IsUnique || _location.ModDirectory == null)
+        if (!_location.IsUnique || _location.ModDirectory == null)
             return;
         var targets = _deleteSelection.Contains(e.RowIndex) && _deleteSelection.Count > 1
             ? _deleteSelection
             : new List<int> { e.RowIndex };
-        var edited = PlanEditor.TryRemove(plan, targets);
-        if (!edited.Ok || edited.Plan == null)
+        string? error = null;
+        var updated = PlanStore.TryUpdate(Path.Combine(_location.ModDirectory, "plans.json"), disk =>
         {
-            SetDetail(edited.Error ?? "不能删除");
+            var edited = PlanEditor.TryRemove(disk, targets);
+            if (!edited.Ok || edited.Plan == null)
+            {
+                error = edited.Error ?? "不能删除";
+                return null;
+            }
+
+            return edited.Plan;
+        }, allowFewer: true);
+        if (updated.Unreadable)
+        {
+            SetDetail("计划文件读不了，没有改队列");
             return;
         }
 
-        PlanStore.Write(Path.Combine(_location.ModDirectory, "plans.json"), edited.Plan);
+        if (!updated.Written)
+        {
+            SetDetail(error ?? "没有写入，免得冲掉已有任务");
+            return;
+        }
+
         Reload(true);
     }
 
@@ -1415,11 +1541,26 @@ internal sealed class QueueForm : UserControl
 
     private string BuiltinNumber() => _gradeRadio.Checked ? _gradeInput.Text : _totalInput.Text;
 
+    private string ThiefChoice()
+    {
+        if (_thiefExhaustRadio.Checked)
+            return "耗尽";
+        if (_thiefCountRadio.Checked)
+            return "次数";
+        if (_thiefLevelRadio.Checked)
+            return "等级";
+        return "";
+    }
+
+    private string ThiefDigits() => _thiefCountRadio.Checked ? _thiefCountInput.Text : _thiefLevelInput.Text;
+
     private StopSpec? BuildStop()
     {
         var skillId = SelectedNode(0)?.Id ?? "";
         if (CombatEditor.ExhaustOnly(skillId))
             return _combatRadio.Checked ? new StopSpec { Kind = StopKind.Exhaust } : null;
+        if (SkillStops.Group(skillId) == SkillStops.StopGroup.Thieving)
+            return SkillStops.TryBuild(skillId, ThiefChoice(), ThiefDigits());
         if (_builtinMode)
             return BuiltinChoice() is BuiltinStopChoice choice ? BuiltinStop.TryBuild(choice, BuiltinNumber(), skillId) : null;
         if (_skillIsInfinite == true)

@@ -190,41 +190,172 @@ public static class JsonPlan
         var directory = Path.GetDirectoryName(path);
         if (!string.IsNullOrEmpty(directory))
             Directory.CreateDirectory(directory);
-        var temporary = path + ".tmp";
+        var temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
         File.WriteAllText(temporary, json);
-        if (File.Exists(path))
-            File.Replace(temporary, path, null);
-        else
-            File.Move(temporary, path);
+        try
+        {
+            if (File.Exists(path))
+                File.Replace(temporary, path, null);
+            else
+                File.Move(temporary, path);
+        }
+        finally
+        {
+            try
+            {
+                if (File.Exists(temporary))
+                    File.Delete(temporary);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+            }
+        }
+    }
+}
+
+public readonly record struct PlanUpdate(bool Written, bool Unreadable, QueuePlan? Plan);
+
+static class PlanLock
+{
+    public static IDisposable Enter(string path)
+    {
+        var lockPath = path + ".lock";
+        var directory = Path.GetDirectoryName(lockPath);
+        if (!string.IsNullOrEmpty(directory))
+            Directory.CreateDirectory(directory);
+        var until = Environment.TickCount64 + 3000;
+        for (;;)
+        {
+            try
+            {
+                return new FileStream(lockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+            }
+            catch (IOException) when (Environment.TickCount64 < until)
+            {
+                Thread.Sleep(2);
+            }
+        }
+    }
+
+    public static bool IsBusy(string path)
+    {
+        var lockPath = path + ".lock";
+        if (!File.Exists(lockPath))
+            return false;
+        try
+        {
+            using var stream = new FileStream(lockPath, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+            return false;
+        }
+        catch (IOException)
+        {
+            return true;
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return true;
+        }
+    }
+}
+
+public static class PlanStatus
+{
+    public static QueuePlan? CopyRun(QueuePlan memory, QueuePlan disk)
+    {
+        if (memory.Items.Count == 0 && disk.Items.Count > 0)
+            return null;
+        disk.Index = memory.Index < 0 ? 0 : memory.Index;
+        if (disk.Index > disk.Items.Count)
+            disk.Index = disk.Items.Count;
+        disk.Paused = memory.Paused;
+        disk.PauseReason = memory.PauseReason;
+        var count = Math.Min(memory.Items.Count, disk.Items.Count);
+        for (var i = 0; i < count; i++)
+        {
+            if (disk.Items[i].RunKey == memory.Items[i].RunKey)
+                disk.Items[i].Shortage = memory.Items[i].Shortage;
+        }
+
+        return disk;
     }
 }
 
 public static class PlanStore
 {
-    public static QueuePlan? Read(string path)
+    public static QueuePlan? Read(string path) => Read(path, trustMissing: false);
+
+    internal static QueuePlan? Read(string path, bool trustMissing)
     {
         if (!File.Exists(path))
-            return new QueuePlan();
-        try
         {
-            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-            using var reader = new StreamReader(stream);
-            var plan = JsonSerializer.Deserialize<QueuePlan>(reader.ReadToEnd(), JsonPlan.Options);
-            if (plan == null)
+            if (!trustMissing && PlanLock.IsBusy(path))
                 return null;
-            plan.Items ??= new List<PlanItem>();
-            foreach (var item in plan.Items)
-                item.Stop ??= new StopSpec();
-            return plan;
+            return new QueuePlan();
         }
-        catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException)
+
+        for (var attempt = 0; ; attempt++)
         {
-            return null;
+            try
+            {
+                using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+                using var reader = new StreamReader(stream);
+                var text = reader.ReadToEnd();
+                if (text.Length == 0)
+                    throw new JsonException("empty");
+                var plan = JsonSerializer.Deserialize<QueuePlan>(text, JsonPlan.Options);
+                if (plan == null)
+                    return null;
+                plan.Items ??= new List<PlanItem>();
+                foreach (var item in plan.Items)
+                    item.Stop ??= new StopSpec();
+                return plan;
+            }
+            catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException)
+            {
+                if (attempt >= 4)
+                    return null;
+                Thread.Sleep(2);
+            }
         }
     }
 
     public static void Write(string path, QueuePlan plan)
         => JsonPlan.WriteAtomic(path, JsonSerializer.Serialize(plan, JsonPlan.Options));
+
+    public static PlanUpdate TryUpdate(string path, Func<QueuePlan, QueuePlan?> edit, bool allowFewer = false)
+    {
+        try
+        {
+            using var gate = PlanLock.Enter(path);
+            var disk = Read(path, trustMissing: true);
+            if (disk == null)
+                return new PlanUpdate(false, true, null);
+            var before = disk.Items.Count;
+            var next = edit(disk);
+            if (next == null)
+                return new PlanUpdate(false, false, disk);
+            if (!allowFewer && next.Items.Count < before)
+                return new PlanUpdate(false, false, disk);
+            Write(path, next);
+            return new PlanUpdate(true, false, next);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return new PlanUpdate(false, true, null);
+        }
+    }
+
+    public static bool TryBegin(string path)
+    {
+        var updated = TryUpdate(path, disk =>
+        {
+            disk.Started = true;
+            disk.Paused = false;
+            disk.PauseReason = "";
+            return disk;
+        });
+        return updated.Written;
+    }
 }
 
 public static class CatalogStore
@@ -376,6 +507,22 @@ public static class PlanEditor
             next.Items.RemoveAt(index);
         next.Index -= distinct.Count(i => i < disk.Index);
         return EditResult.Done(next);
+    }
+
+    public static QueuePlan ClearFinished(QueuePlan disk)
+    {
+        var next = disk.Copy();
+        var drop = new List<int>();
+        for (var i = 0; i < next.Items.Count; i++)
+        {
+            if (QueueMarks.For(next, i).Status == "已结束")
+                drop.Add(i);
+        }
+
+        foreach (var index in drop.OrderByDescending(i => i))
+            next.Items.RemoveAt(index);
+        next.Index -= drop.Count(i => i < disk.Index);
+        return next;
     }
 
     public static EditResult TryMoveRange(QueuePlan disk, IReadOnlyList<int> indices, int delta)

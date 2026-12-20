@@ -76,4 +76,17 @@ public sealed record QueueUiState(bool AddEnabled, bool MoveEnabled, bool PauseE
 
     public static bool CanClear(QueuePlan? plan, bool gameRunning)
         => plan != null && (plan.Items.Count > 0 || (plan.Started && gameRunning));
+
+    public static bool CanClearFinished(QueuePlan? plan)
+    {
+        if (plan == null)
+            return false;
+        for (var i = 0; i < plan.Items.Count; i++)
+        {
+            if (QueueMarks.For(plan, i).Status == "已结束")
+                return true;
+        }
+
+        return false;
+    }
 }

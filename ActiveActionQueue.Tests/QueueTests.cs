@@ -899,6 +899,119 @@ public sealed class PlanTests
             false));
     }
 
+    static PlanItem Craft(string id, bool finished = false, bool shortage = false)
+        => new()
+        {
+            ActionId = id,
+            Stop = new StopSpec { Kind = StopKind.CraftCount, Count = 1 },
+            Finished = finished,
+            Shortage = shortage,
+        };
+
+    [Fact]
+    public void ClearFinished_DropsOnlyEndedRows_AndKeepsTheCurrentOne()
+    {
+        var mixed = new QueuePlan
+        {
+            Started = true,
+            PauseReason = "留下",
+            Index = 1,
+            Items = { Craft("done"), Craft("now"), Craft("later") },
+        };
+        var kept = PlanEditor.ClearFinished(mixed);
+        Assert.Equal(new[] { "now", "later" }, kept.Items.Select(item => item.ActionId));
+        Assert.Equal(0, kept.Index);
+        Assert.True(kept.Started);
+        Assert.False(kept.Paused);
+        Assert.Equal("留下", kept.PauseReason);
+        Assert.Equal(3, mixed.Items.Count);
+
+        var held = new QueuePlan
+        {
+            Started = true,
+            Paused = true,
+            PauseReason = "等人",
+            Index = 2,
+            Items = { Craft("done"), Craft("short", finished: true, shortage: true), Craft("now") },
+        };
+        var paused = PlanEditor.ClearFinished(held);
+        Assert.Equal(new[] { "short", "now" }, paused.Items.Select(item => item.ActionId));
+        Assert.Equal(1, paused.Index);
+        Assert.True(paused.Paused);
+        Assert.Equal("等人", paused.PauseReason);
+        Assert.Equal("材料不够", QueueMarks.For(paused, 0).Status);
+        Assert.Equal("暂停", QueueMarks.For(paused, 1).Status);
+
+        var tail = new QueuePlan
+        {
+            Started = true,
+            Index = 0,
+            Items = { Craft("now"), Craft("done", finished: true), Craft("later") },
+        };
+        var trimmed = PlanEditor.ClearFinished(tail);
+        Assert.Equal(new[] { "now", "later" }, trimmed.Items.Select(item => item.ActionId));
+        Assert.Equal(0, trimmed.Index);
+        Assert.Equal("当前", QueueMarks.For(trimmed, 0).Status);
+    }
+
+    [Fact]
+    public void CanClearFinished_NeedsAnEndedRow_AndDoesNotChangeCanClear()
+    {
+        Assert.False(QueueUiState.CanClearFinished(null));
+        Assert.False(QueueUiState.CanClearFinished(new QueuePlan()));
+        var pending = new QueuePlan
+        {
+            Started = true,
+            Items = { Craft("oak") },
+        };
+        Assert.False(QueueUiState.CanClearFinished(pending));
+        Assert.True(QueueUiState.CanClear(pending, false));
+
+        var paused = new QueuePlan { Started = true, Paused = true, Items = { Craft("oak") } };
+        Assert.False(QueueUiState.CanClearFinished(paused));
+        Assert.Equal("暂停", QueueMarks.For(paused, 0).Status);
+
+        var shortRow = new QueuePlan
+        {
+            Index = 1,
+            Items = { Craft("short", finished: true, shortage: true), Craft("later") },
+        };
+        Assert.False(QueueUiState.CanClearFinished(shortRow));
+        Assert.Equal("材料不够", QueueMarks.For(shortRow, 0).Status);
+
+        var ended = new QueuePlan { Index = 1, Items = { Craft("done"), Craft("now") } };
+        Assert.True(QueueUiState.CanClearFinished(ended));
+    }
+
+    [Fact]
+    public void ClearFinished_DoesNotReplaceTheArmedCurrent()
+    {
+        var loop = new QueueLoop(true);
+        var plan = new QueuePlan
+        {
+            Started = true,
+            Index = 1,
+            Items =
+            {
+                new PlanItem { ActionId = "oak", Stop = new StopSpec { Kind = StopKind.CraftCount, Count = 3 } },
+                new PlanItem { ActionId = "fish", Stop = new StopSpec { Kind = StopKind.CraftCount, Count = 5 } },
+            },
+        };
+        var armed = loop.Tick(new LoopView { SaveLoaded = true, ProcessAlive = true }, plan);
+        Assert.True(armed.Start);
+        Assert.Equal("fish", armed.ActionId);
+
+        var dropped = PlanEditor.ClearFinished(plan);
+        var outcome = loop.Tick(new LoopView { SaveLoaded = true, ProcessAlive = true, CurrentRunning = true }, dropped);
+        Assert.False(outcome.StopCurrent);
+        Assert.False(outcome.Start);
+        Assert.False(outcome.Replace);
+        Assert.Equal(0, dropped.Index);
+        Assert.Equal("fish", dropped.Items[0].ActionId);
+        Assert.True(dropped.Started);
+        Assert.False(dropped.Paused);
+    }
+
     [Fact]
     public void Clear_WritesEmptyUnstartedFile()
     {
@@ -2790,6 +2903,203 @@ public sealed class ShortageTests
         Assert.True(appended.Ok);
         Assert.Equal(1, appended.Plan!.Index);
         Assert.Equal(new[] { "oak", "tin", "tin" }, appended.Plan.Items.Select(item => item.ActionId).ToArray());
+    }
+
+    [Fact]
+    public void TryBegin_KeepsRows_AndDoesNotReplaceAFileItCannotRead()
+    {
+        var root = Directory.CreateTempSubdirectory("melvor-begin");
+        try
+        {
+            var path = Path.Combine(root.FullName, "plans.json");
+            PlanStore.Write(path, new QueuePlan
+            {
+                Items =
+                {
+                    new PlanItem { ActionId = "smith", Stop = new StopSpec { Kind = StopKind.Exhaust } },
+                    new PlanItem { ActionId = "thief", Stop = new StopSpec { Kind = StopKind.Exhaust } },
+                },
+            });
+            Assert.True(PlanStore.TryBegin(path));
+            var kept = PlanStore.Read(path);
+            Assert.NotNull(kept);
+            Assert.True(kept.Started);
+            Assert.False(kept.Paused);
+            Assert.Equal(new[] { "smith", "thief" }, kept.Items.Select(item => item.ActionId).ToArray());
+
+            File.WriteAllText(path, "{ not json");
+            Assert.False(PlanStore.TryBegin(path));
+            Assert.Equal("{ not json", File.ReadAllText(path));
+        }
+        finally
+        {
+            root.Delete(true);
+        }
+    }
+
+    [Fact]
+    public void TryUpdate_NeverReplacesTheDiskQueueWithFewerTasks()
+    {
+        var root = Directory.CreateTempSubdirectory("melvor-shield");
+        try
+        {
+            var path = Path.Combine(root.FullName, "plans.json");
+            PlanStore.Write(path, new QueuePlan
+            {
+                Started = true,
+                Index = 1,
+                Items =
+                {
+                    new PlanItem { ActionId = "smith", Stop = new StopSpec { Kind = StopKind.Exhaust } },
+                    new PlanItem { ActionId = "thief", Stop = new StopSpec { Kind = StopKind.Exhaust } },
+                    new PlanItem { ActionId = "fish", Stop = new StopSpec { Kind = StopKind.Forever } },
+                },
+            });
+
+            var empty = PlanStore.TryUpdate(path, _ => new QueuePlan { Started = false });
+            Assert.False(empty.Written);
+            Assert.False(empty.Unreadable);
+            var afterEmpty = PlanStore.Read(path)!;
+            Assert.True(afterEmpty.Started);
+            Assert.Equal(1, afterEmpty.Index);
+            Assert.Equal(new[] { "smith", "thief", "fish" }, afterEmpty.Items.Select(item => item.ActionId).ToArray());
+
+            var one = PlanStore.TryUpdate(path, disk =>
+            {
+                disk.Items.RemoveRange(1, 2);
+                return disk;
+            });
+            Assert.False(one.Written);
+            Assert.Equal(3, PlanStore.Read(path)!.Items.Count);
+
+            var memory = new QueuePlan
+            {
+                Paused = true,
+                Index = 1,
+                Items =
+                {
+                    new PlanItem { ActionId = "smith", Stop = new StopSpec { Kind = StopKind.Exhaust } },
+                    new PlanItem { ActionId = "thief", Stop = new StopSpec { Kind = StopKind.Exhaust }, Shortage = true },
+                    new PlanItem { ActionId = "fish", Stop = new StopSpec { Kind = StopKind.Forever } },
+                },
+            };
+            var status = PlanStore.TryUpdate(path, disk => PlanStatus.CopyRun(memory, disk));
+            Assert.True(status.Written);
+            var afterStatus = PlanStore.Read(path)!;
+            Assert.Equal(3, afterStatus.Items.Count);
+            Assert.True(afterStatus.Paused);
+            Assert.Equal(1, afterStatus.Index);
+            Assert.True(afterStatus.Items[1].Shortage);
+
+            Assert.False(PlanStore.TryUpdate(path, disk => PlanStatus.CopyRun(new QueuePlan { Paused = false }, disk)).Written);
+            Assert.Equal(3, PlanStore.Read(path)!.Items.Count);
+
+            var appended = PlanStore.TryUpdate(path, disk =>
+            {
+                disk.Items.Add(new PlanItem { ActionId = "oak", Stop = new StopSpec { Kind = StopKind.Forever } });
+                return disk;
+            });
+            Assert.True(appended.Written);
+            Assert.Equal(new[] { "smith", "thief", "fish", "oak" }, PlanStore.Read(path)!.Items.Select(item => item.ActionId).ToArray());
+
+            var cleared = PlanStore.TryUpdate(path, _ => new QueuePlan(), allowFewer: true);
+            Assert.True(cleared.Written);
+            Assert.Empty(PlanStore.Read(path)!.Items);
+        }
+        finally
+        {
+            root.Delete(true);
+        }
+    }
+
+    [Fact]
+    public void MissingPlanDuringLockIsUnreadable_NotEmptyQueue()
+    {
+        var root = Directory.CreateTempSubdirectory("melvor-lock");
+        try
+        {
+            var path = Path.Combine(root.FullName, "plans.json");
+            using (PlanLock.Enter(path))
+            {
+                Assert.Null(PlanStore.Read(path));
+                var skipped = PlanStore.TryUpdate(Path.Combine(root.FullName, "other.json"), _ => null);
+                Assert.False(skipped.Written);
+            }
+
+            Assert.NotNull(PlanStore.Read(path));
+            Assert.Empty(PlanStore.Read(path)!.Items);
+        }
+        finally
+        {
+            root.Delete(true);
+        }
+    }
+
+    [Fact]
+    public async Task ConcurrentUpdates_KeepTaskCountMonotonic_AndNeverWriteEmptyPlan()
+    {
+        var root = Directory.CreateTempSubdirectory("melvor-race");
+        try
+        {
+            var path = Path.Combine(root.FullName, "plans.json");
+            PlanStore.Write(path, new QueuePlan
+            {
+                Started = true,
+                Items = { new PlanItem { ActionId = "oak", Stop = new StopSpec { Kind = StopKind.Forever } } },
+            });
+            var failures = 0;
+            var writers = new List<Task>();
+            for (var t = 0; t < 4; t++)
+            {
+                var id = "w" + t;
+                writers.Add(Task.Run(() =>
+                {
+                    for (var i = 0; i < 15; i++)
+                    {
+                        var updated = PlanStore.TryUpdate(path, disk =>
+                        {
+                            disk.Items.Add(new PlanItem { ActionId = id + i, Stop = new StopSpec { Kind = StopKind.Forever } });
+                            return disk;
+                        });
+                        if (!updated.Written)
+                            Interlocked.Increment(ref failures);
+                    }
+                }));
+            }
+
+            for (var t = 0; t < 2; t++)
+            {
+                writers.Add(Task.Run(() =>
+                {
+                    for (var i = 0; i < 15; i++)
+                    {
+                        var updated = PlanStore.TryUpdate(path, _ => new QueuePlan { Started = false });
+                        if (updated.Written)
+                            Interlocked.Increment(ref failures);
+                    }
+                }));
+            }
+
+            writers.Add(Task.Run(() =>
+            {
+                for (var i = 0; i < 40; i++)
+                {
+                    var read = PlanStore.Read(path);
+                    if (read != null && read.Items.Count == 0)
+                        Interlocked.Increment(ref failures);
+                    Thread.Sleep(1);
+                }
+            }));
+            await Task.WhenAll(writers);
+            Assert.Equal(0, failures);
+            var final = PlanStore.Read(path)!;
+            Assert.Equal(1 + 4 * 15, final.Items.Count);
+            Assert.True(final.Started);
+        }
+        finally
+        {
+            root.Delete(true);
+        }
     }
 
     [Fact]

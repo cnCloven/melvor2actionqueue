@@ -96,18 +96,35 @@ internal static class LayoutCheck
             if (startBounds.Top > client.Top + 16)
                 return Fail("开始不在窗口第一行");
 
+            var clearFinished = All(form).First(control => control.Text == "清除已完成");
             var save = All(form).First(control => control.Text == "保存蓝图");
             var load = All(form).First(control => control.Text == "载入蓝图");
+            var clearFinishedBounds = ScreenBounds(clearFinished);
             var saveBounds = ScreenBounds(save);
             var loadBounds = ScreenBounds(load);
             if (save.Enabled)
                 return Fail("空表时保存蓝图仍可点");
-            if (saveBounds.Left < clearBounds.Right - 2 || Math.Abs(saveBounds.Top - clearBounds.Top) > 8)
-                return Fail("保存蓝图不在清除队列右侧");
+            if (clearFinished.Enabled)
+                return Fail("空表时清除已完成仍可点");
+            if (clearFinishedBounds.Left < clearBounds.Right - 2 || Math.Abs(clearFinishedBounds.Top - clearBounds.Top) > 8)
+                return Fail("清除已完成不在清除队列右侧");
+            if (saveBounds.Left < clearFinishedBounds.Right - 2 || Math.Abs(saveBounds.Top - clearFinishedBounds.Top) > 8)
+                return Fail("保存蓝图不在清除已完成右侧");
             if (loadBounds.Top > client.Top + 16 || loadBounds.Left < saveBounds.Right - 2)
                 return Fail("载入蓝图不在第一行保存蓝图右侧");
             if (!load.Enabled)
                 return Fail("有目录时载入蓝图不可点");
+            var about = All(form).First(control => control.Text == "关于");
+            var aboutBounds = ScreenBounds(about);
+            if (aboutBounds.Top > client.Top + 16 || aboutBounds.Left < loadBounds.Right - 2)
+                return Fail("关于不在第一行载入蓝图右侧");
+            if (!about.Enabled)
+                return Fail("关于不可点");
+            if (QueueForm.AboutText("1.2.3") != "作者：Honooyama\n版本号：1.2.3\n源码地址：https://github.com/cnCloven/melvor2actionqueue")
+                return Fail("关于文字不对");
+            var shown = QueueForm.CurrentVersion();
+            if (string.IsNullOrEmpty(shown) || shown.EndsWith(".0", StringComparison.Ordinal))
+                return Fail("版本号不对 " + shown);
 
             var bareRoot = Directory.CreateTempSubdirectory("melvor-layout-bare");
             try
