@@ -125,6 +125,9 @@ sealed class QueueSession
     int _slayerNoted = -1;
     string? _seenFood;
     int _seenFoodQty = -1;
+    bool _notedThiefFood;
+    string? _seenThiefFood;
+    int _seenThiefQty = -1;
     string? _heldId;
     DateTime _heldStamp;
     string? _armingId;
@@ -242,14 +245,18 @@ sealed class QueueSession
         var plan = PlanToTick(PlanStore.Read(planPath));
         if (plan == null)
             return;
-        if (SlayerWait.CanRelease(plan, SlayerFiles.ReadNow(Path.Combine(_directory, "slayer-now.json"))))
+        var now = SlayerFiles.ReadNow(Path.Combine(_directory, "slayer-now.json"));
+        if (SlayerWait.CanRelease(plan, now))
         {
-            plan = SlayerWait.Release(plan);
-            PlanStore.Write(planPath, plan);
-            _loop.CancelArm();
-            _stopped = false;
-            _met = false;
-            _ignoreOwnStop = false;
+            var updated = PlanStore.TryUpdate(planPath, disk => SlayerWait.CanRelease(disk, now) ? SlayerWait.Release(disk) : null);
+            if (updated.Written && updated.Plan != null)
+            {
+                plan = updated.Plan;
+                _loop.CancelArm();
+                _stopped = false;
+                _met = false;
+                _ignoreOwnStop = false;
+            }
         }
         if (_armingId != null && game != null && LiveWorld.CurrentRunning(game, _armingId))
         {
@@ -272,9 +279,57 @@ sealed class QueueSession
             _watchCombat = _watchCombat && CombatItem(plan) != null;
         _slayerWaited = false;
         if (_watchCombat && !offline && game != null && CombatItem(plan) is PlanItem fighting)
+        {
+            CombatLive.Refill(game);
             WatchCombat(game, planPath, plan, fighting);
+        }
         if (_stopped && _watchCombat && game != null && LiveWorld.CurrentRunning(game, CurrentId(plan)))
             _stopped = false;
+
+        if (!offline && game != null && plan.Started && !plan.Paused && plan.Index >= 0 && plan.Index < plan.Items.Count && ThievingFood.Owns(plan.Items[plan.Index]))
+        {
+            var bar = CombatLive.FoodBar(game, "ThievingEntity");
+            if (bar == null)
+            {
+                if (!_notedThiefFood)
+                {
+                    _notedThiefFood = true;
+                    _log.Line("扒窃食物栏没找到");
+                }
+            }
+            else
+            {
+                CombatLive.Refill(game, bar);
+                var stealing = plan.Items[plan.Index];
+                var stock = CombatLive.Read(game, bar);
+                var ownedNow = 0;
+                foreach (var food in stock.Foods)
+                {
+                    if (food.Id == stock.FoodId)
+                        ownedNow = food.Quantity;
+                }
+                if (stock.FoodId != _seenThiefFood || ownedNow != _seenThiefQty)
+                {
+                    _seenThiefFood = stock.FoodId;
+                    _seenThiefQty = ownedNow;
+                    _log.Line("扒窃当前食物 " + (stock.FoodId ?? "无") + " x" + ownedNow);
+                }
+                var running = LiveWorld.CurrentRunning(game, stealing.ActionId);
+                var move = ThievingFood.Next(stealing, stock.Foods, stock.FoodId, running);
+                if (move.Done && !_met)
+                {
+                    stealing.Shortage = false;
+                    _met = true;
+                    if (running)
+                        LiveWorld.ForceStopCurrent(game);
+                    if (!running || !LiveWorld.CurrentRunning(game, stealing.ActionId))
+                        _stopped = true;
+                    _log.Line("扒窃食物吃完 " + stealing.ActionId);
+                }
+                else if (move.FoodId != null && FoodRefill.EatenUp(stock.Foods, stock.FoodId))
+                    ChooseFood(game, move.FoodId, bar);
+            }
+        }
 
         var materialsShort = false;
         if (_stopped && !_met && game != null && plan.Index >= 0 && plan.Index < plan.Items.Count && MaterialSkip.Counts(plan.Items[plan.Index]))
@@ -413,17 +468,9 @@ sealed class QueueSession
             plan.PauseReason = "";
         if (plan.Index != beforeIndex || plan.Paused != beforePaused || plan.PauseReason != beforeReason || ShortageChanged(plan, planPath))
         {
-            var latest = PlanStore.Read(planPath) ?? plan;
-            latest.Index = plan.Index;
-            latest.Paused = plan.Paused;
-            latest.PauseReason = plan.PauseReason;
-            for (var i = 0; i < plan.Items.Count && i < latest.Items.Count; i++)
-            {
-                if (latest.Items[i].RunKey == plan.Items[i].RunKey)
-                    latest.Items[i].Shortage = plan.Items[i].Shortage;
-            }
-
-            PlanStore.Write(planPath, latest);
+            var updated = PlanStore.TryUpdate(planPath, disk => PlanStatus.CopyRun(plan, disk));
+            if (updated.Unreadable)
+                _log.Line("计划文件读不了，没有覆盖");
         }
     }
 
@@ -436,6 +483,32 @@ sealed class QueueSession
         if (File.Exists(staleStatus))
             File.Delete(staleStatus);
         _armingId = item.ActionId;
+        object? thiefFood = null;
+        if (ThievingFood.Owns(item))
+        {
+            thiefFood = CombatLive.FoodBar(game, "ThievingEntity");
+            var stock = CombatLive.Read(game, thiefFood);
+            var opening = ThievingFood.Next(item, stock.Foods, stock.FoodId, false);
+            if (opening.Done)
+            {
+                item.Shortage = false;
+                _armingId = null;
+                _met = true;
+                _stopped = true;
+                _loop.CancelArm();
+                _log.Line("扒窃一开始就没有食物 " + item.ActionId);
+                return StartAnswer.Started;
+            }
+
+            if (opening.FoodId != null && thiefFood != null)
+            {
+                ChooseFood(game, opening.FoodId, thiefFood);
+                _log.Line("扒窃食物 " + opening.FoodId);
+            }
+            else if (opening.FoodId != null)
+                _log.Line("扒窃食物栏没找到");
+        }
+
         var handStop = PlanEditor.HandStop(item);
         var handOk = LiveStop.TryHand(game, item.ActionId, handStop, MarkMet, _log);
         if (!handOk)
@@ -496,7 +569,8 @@ sealed class QueueSession
         var owned = handOk;
         if (item.Stop.Kind is StopKind.CraftCount or StopKind.Exhaust)
             owned = LiveStop.TryHand(game, item.ActionId, handStop, MarkMet, _log);
-        ArmProgress(game, item, owned && !LiveStop.LevelWatching);
+        if (!ThievingFood.Owns(item))
+            ArmProgress(game, item, owned && !LiveStop.LevelWatching);
         return StartAnswer.Started;
     }
 
@@ -627,8 +701,19 @@ sealed class QueueSession
             _enemyStyle = live;
         if (order.FoodId != null)
         {
-            CombatLive.SelectFood(game, order.FoodId);
+            ChooseFood(game, order.FoodId);
             _log.Line("换成食物 " + order.FoodId);
+        }
+    }
+
+    void ChooseFood(object game, string foodId, object? foodBar = null)
+    {
+        var stock = CombatLive.Read(game, foodBar);
+        CombatLive.SelectFood(game, foodId, foodBar);
+        if (FoodRefill.EatenUp(stock.Foods, stock.FoodId))
+        {
+            CombatLive.Refill(game, foodBar);
+            _log.Line("吃光后补血 " + foodId + " 现在 " + (CombatLive.SelectedFoodId(game, foodBar) ?? "无"));
         }
     }
 
@@ -709,7 +794,7 @@ sealed class QueueSession
         _enemyStyle = picture.Style;
         _enemyId = picture.EnemyId;
         if (order.FoodId != null)
-            CombatLive.SelectFood(game, order.FoodId);
+            ChooseFood(game, order.FoodId);
     }
 
     void BeginSlayer(object game, string planPath, QueuePlan plan, PlanItem item)
@@ -743,7 +828,7 @@ sealed class QueueSession
         if (!string.IsNullOrEmpty(order.LoadoutId))
             CombatLive.SwapLoadout(game, order.LoadoutId);
         if (order.FoodId != null)
-            CombatLive.SelectFood(game, order.FoodId);
+            ChooseFood(game, order.FoodId);
         _armingId = picture.EnemyId;
         if (picture.AreaId == null || picture.EnemyId == null || !CombatLive.SelectEnemy(game, picture.AreaId, picture.EnemyId) || !CombatLive.Start(game))
         {
@@ -879,7 +964,7 @@ sealed class QueueSession
         var stock = CombatLive.Read(game);
         _log.Line("战斗读取 武器 " + stock.Gear + " 法术 " + stock.SpellReady + " 符文 " + string.Join(",", stock.Runes.Select(rune => rune.Have + "/" + rune.Need)) + " 食物 " + stock.Foods.Count);
         if (order.FoodId != null)
-            CombatLive.SelectFood(game, order.FoodId);
+            ChooseFood(game, order.FoodId);
         if (string.IsNullOrEmpty(item.AreaId) || !CombatLive.SelectEnemy(game, item.AreaId, item.ActionId) || !CombatLive.Start(game))
         {
             _armingId = null;
@@ -1232,6 +1317,22 @@ static class LiveWorld
         if (string.IsNullOrEmpty(eid))
             return null;
         var skill = new CatalogNode { Id = eid, Name = DisplayNameOf(entity) };
+        if (eid == SkillStops.ThievingId)
+        {
+            if (entity.GetType().GetProperty("Components")?.GetValue(entity) is System.Collections.IDictionary thiefComps)
+            {
+                foreach (var value in thiefComps.Values)
+                {
+                    if (value == null || !IsActionComponent(value))
+                        continue;
+                    FillThieving(skill, value, BuildRecipeMaps(value));
+                    break;
+                }
+            }
+
+            return skill;
+        }
+
         if (entity.GetType().GetProperty("Components")?.GetValue(entity) is System.Collections.IDictionary comps)
         {
             foreach (var value in comps.Values)
@@ -1290,6 +1391,61 @@ static class LiveWorld
         }
 
         return any;
+    }
+
+    static void FillThieving(CatalogNode skill, object component, RecipeMaps maps)
+    {
+        foreach (var name in new[] { "ActiveLocations", "Locations" })
+        {
+            object? pv;
+            try
+            {
+                pv = component.GetType().GetProperty(name)?.GetValue(component);
+            }
+            catch (Exception)
+            {
+                continue;
+            }
+
+            if (pv is not System.Collections.IEnumerable seq || pv is string)
+                continue;
+            var added = new List<CatalogNode>();
+            foreach (var item in seq)
+            {
+                if (item == null)
+                    continue;
+                var key = item.GetType().GetProperty("Key")?.GetValue(item);
+                var keyId = key?.GetType().GetProperty("Id")?.GetValue(key) as string ?? "";
+                var val = item.GetType().GetProperty("Value")?.GetValue(item);
+                if (string.IsNullOrEmpty(keyId) || val == null)
+                    continue;
+                var group = new CatalogNode { Id = keyId, Name = GroupNameOf(val) };
+                FillRecipeChildren(group, val, maps, skill.Id);
+                group.Children = CatalogSort.ByLevel(group.Children).ToList();
+                group.Level = LevelOf(val) ?? LowestLevel(group);
+                added.Add(group);
+            }
+
+            if (added.Count == 0)
+                continue;
+            foreach (var group in CatalogSort.ByLevel(added))
+                skill.Children.Add(group);
+            return;
+        }
+    }
+
+    static int? LowestLevel(CatalogNode group)
+    {
+        int? best = null;
+        foreach (var child in group.Children)
+        {
+            if (child.Level is not int level)
+                continue;
+            if (best == null || level < best)
+                best = level;
+        }
+
+        return best;
     }
 
     static void FillRecipeChildren(CatalogNode parent, object node, RecipeMaps maps, string skillId)
@@ -1702,6 +1858,12 @@ static class LiveStop
     public static bool TryHand(object game, string actionId, StopSpec stop, Action<bool> onMet, ModLog log)
     {
         ClearLevelWatch();
+        if (stop.Kind == StopKind.Exhaust && ActionAddress.Split(actionId).SkillId == SkillStops.ThievingId)
+        {
+            log.Line("TryHand 扒窃耗尽由插件看食物");
+            return true;
+        }
+
         if (stop.Kind == StopKind.Quantity)
         {
             if (string.IsNullOrEmpty(stop.ItemOrCurrencyId) || stop.Amount is not long amount || amount <= 0)
@@ -2189,6 +2351,19 @@ static class LiveStop
 
             SelectGatheringTarget(component, actionId, log);
             StopWhateverIsRunning(game, log);
+            var thieving = TryStartThieving(component, actionId, log, () => method.Invoke(component, Array.Empty<object?>()) is true);
+            if (thieving != null)
+            {
+                if (thieving == false)
+                {
+                    log.Line("TryStart 返回 false，失败");
+                    return false;
+                }
+
+                log.Line("开始主动作 " + actionId);
+                return true;
+            }
+
             var fishing = TryStartFishing(component, actionId, log, () => method.Invoke(component, Array.Empty<object?>()) is true);
             if (fishing != null)
             {
@@ -2358,6 +2533,59 @@ static class LiveStop
             return;
         var stopped = stop.Invoke(manager, new object?[] { true });
         log.Line("TS stopActive=" + (stopped?.ToString() ?? "null"));
+    }
+
+    static bool? TryStartThieving(object component, string actionId, ModLog log, Func<bool> tryStart)
+    {
+        if (ActionAddress.Split(actionId).SkillId != SkillStops.ThievingId)
+            return null;
+        var wanted = ActionAddress.Split(actionId).EntityId;
+        object? location = null;
+        object? recipe = null;
+        foreach (var name in new[] { "ActiveLocations", "Locations" })
+        {
+            foreach (var (_, spot) in Entries(Prop(component, name)))
+            {
+                foreach (var (_, child) in Entries(Prop(spot, "Recipes")))
+                {
+                    var id = IdOf(child) ?? IdOf(Prop(child, "Recipe"));
+                    if (id != wanted)
+                        continue;
+                    location = spot;
+                    recipe = child;
+                    break;
+                }
+
+                if (location != null)
+                    break;
+            }
+
+            if (location != null)
+                break;
+        }
+
+        if (location == null)
+            return false;
+        InvokeOne(component, "SelectCategory", location, log, "TS thievingCategory");
+        InvokeOne(component, "SetCurrentLocation", location, log, "TS thievingLocation");
+        if (recipe != null)
+        {
+            InvokeOne(component, "SelectRecipe", recipe, log, "TS thievingRecipe");
+            InvokeOne(component, "TryStartActiveRecipe", recipe, log, "TS thievingActive");
+            InvokeOne(component, "StartActiveRecipe", recipe, log, "TS thievingStart");
+        }
+
+        return tryStart() || ThievingRunning(component, actionId);
+    }
+
+    static bool ThievingRunning(object component, string actionId)
+    {
+        var wanted = ActionAddress.Split(actionId).EntityId;
+        var current = Prop(component, "CurrentRecipe") ?? Prop(component, "SelectedRecipe");
+        var id = IdOf(current) ?? IdOf(Prop(current, "Recipe"));
+        if (id != wanted)
+            return false;
+        return component.GetType().GetProperty("IsStarted")?.GetValue(component) is not false;
     }
 
     static bool? TryStartFishing(object component, string actionId, ModLog log, Func<bool> tryStart)

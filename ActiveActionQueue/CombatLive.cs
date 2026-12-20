@@ -4,7 +4,7 @@ namespace ActiveActionQueue;
 
 public static class CombatLive
 {
-    public static CombatStock Read(object game)
+    public static CombatStock Read(object game, object? foodBar = null)
     {
         var foods = new List<FoodStack>();
         string? foodId = null;
@@ -17,7 +17,7 @@ public static class CombatLive
         object? bank = null;
         object? equipment = null;
         object? magic = null;
-        object? food = null;
+        object? food = foodBar;
         foreach (var component in Components(game))
         {
             var name = component.GetType().Name;
@@ -27,7 +27,7 @@ public static class CombatLive
                 equipment = component;
             else if (name == "MagicSpellsComponent")
                 magic = component;
-            else if (name == "CombatFoodComponent")
+            else if (food == null && name == "CombatFoodComponent")
                 food = component;
         }
 
@@ -232,17 +232,131 @@ public static class CombatLive
         }
     }
 
-    public static void SelectFood(object game, string foodId)
+    public static object? FoodBar(object game, string entityTypeName)
     {
-        if (!TryItem(game, foodId, out var item))
-            return;
         foreach (var component in Components(game))
         {
-            if (component.GetType().Name != "CombatFoodComponent")
+            if (component.GetType().Name != "FoodComponent")
                 continue;
-            component.GetType().GetMethod("SelectFood")?.Invoke(component, new[] { item });
-            return;
+            var entity = Prop(component, "Entity");
+            if (entity != null && entity.GetType().Name == entityTypeName)
+                return component;
         }
+
+        return null;
+    }
+
+    public static bool SelectFood(object game, string foodId, object? foodBar = null)
+    {
+        var bar = foodBar ?? ReadBar(game);
+        return bar != null && SetFood(game, bar, foodId);
+    }
+
+    public static string? SelectedFoodId(object game, object? foodBar = null) => SelectedId(foodBar ?? ReadBar(game));
+
+    public static void Refill(object game, object? foodBar = null)
+    {
+        var stock = Read(game, foodBar);
+        if (!FoodRefill.EatenUp(stock.Foods, stock.FoodId))
+            return;
+        var least = CombatRules.LeastFood(stock.Foods);
+        if (least == null)
+            return;
+        SelectFood(game, least, foodBar);
+        var bar = foodBar ?? ReadBar(game);
+        if (bar == null || IsFull(bar))
+            return;
+        for (var step = 0; step < 400; step++)
+        {
+            if (IsFull(bar))
+                return;
+            stock = Read(game, foodBar);
+            if (FoodRefill.EatenUp(stock.Foods, stock.FoodId))
+            {
+                least = CombatRules.LeastFood(stock.Foods);
+                if (least == null)
+                    return;
+                SelectFood(game, least, foodBar);
+                if (IsFull(bar))
+                    return;
+            }
+
+            var before = HealthNow(bar);
+            if (!ManualEat(bar) || HealthNow(bar) <= before)
+                return;
+        }
+    }
+
+    static bool SetFood(object game, object bar, string foodId)
+    {
+        if (!TryItem(game, foodId, out var item))
+            return false;
+        var select = bar.GetType().GetMethod("SelectFood");
+        if (select == null)
+            return false;
+        try
+        {
+            select.Invoke(bar, new[] { item });
+        }
+        catch (Exception)
+        {
+            return false;
+        }
+
+        return SelectedId(bar) == foodId;
+    }
+
+    static List<object> FoodBars(object game)
+    {
+        var bars = new List<object>();
+        foreach (var component in Components(game))
+        {
+            if (component.GetType().Name == "CombatFoodComponent")
+                bars.Add(component);
+        }
+
+        return bars;
+    }
+
+    static object? ReadBar(object game)
+    {
+        var bars = FoodBars(game);
+        return bars.Count == 0 ? null : bars[^1];
+    }
+
+    static string? SelectedId(object? bar)
+    {
+        if (bar == null)
+            return null;
+        return Id(ItemOf(Prop(bar, "SelectedFood")));
+    }
+
+    static bool ManualEat(object bar)
+    {
+        var eat = bar.GetType().GetMethod("ManualEat");
+        if (eat == null || eat.GetParameters().Length != 0)
+            return false;
+        try
+        {
+            eat.Invoke(bar, null);
+            return true;
+        }
+        catch (Exception)
+        {
+            return false;
+        }
+    }
+
+    static bool IsFull(object bar)
+    {
+        var health = Prop(bar, "Health");
+        return health != null && Prop(health, "IsFull") is true;
+    }
+
+    static int HealthNow(object bar)
+    {
+        var health = Prop(bar, "Health");
+        return Prop(health, "Current") is int current ? current : 0;
     }
 
     public static bool SelectEnemy(object game, string areaId, string enemyId)
